@@ -724,8 +724,8 @@ fun DashboardScreen(
                         val viewIcon = when (state.prefs.viewMode) {
                             ViewMode.LIST -> Icons.AutoMirrored.Rounded.ViewList
                             ViewMode.DETAILS -> Icons.Rounded.ViewAgenda
-                            ViewMode.GRID -> Icons.Rounded.GridView
-                            ViewMode.LARGE_GRID -> Icons.Rounded.Apps
+                            ViewMode.GRID -> Icons.Rounded.Apps
+                            ViewMode.LARGE_GRID -> Icons.Rounded.GridView
                         }
                         Surface(
                             onClick = { viewMenuExpanded = true },
@@ -763,8 +763,8 @@ fun DashboardScreen(
                                 val modeIcon = when (mode) {
                                     ViewMode.LIST -> Icons.AutoMirrored.Rounded.ViewList
                                     ViewMode.DETAILS -> Icons.Rounded.ViewAgenda
-                                    ViewMode.GRID -> Icons.Rounded.GridView
-                                    ViewMode.LARGE_GRID -> Icons.Rounded.Apps
+                                    ViewMode.GRID -> Icons.Rounded.Apps
+                                    ViewMode.LARGE_GRID -> Icons.Rounded.GridView
                                 }
                                 val isCurrent = mode == state.prefs.viewMode
                                 DropdownMenuItem(
@@ -884,7 +884,8 @@ fun DashboardScreen(
                     .weight(1f)
                     .fillMaxWidth(),
             ) {
-                val isTwoPane = maxWidth >= 840.dp
+                val availableWidth = maxWidth
+                val isTwoPane = availableWidth >= 840.dp
                 val highlightedNote = state.filteredNotes.firstOrNull { it.id == selectedDetailNoteId }
                     ?: state.filteredNotes.firstOrNull()
 
@@ -959,17 +960,19 @@ fun DashboardScreen(
                                 }
 
                                 ViewMode.GRID -> {
+                                    val compactColumns = if (!isTwoPane && availableWidth >= 600.dp) 4 else 3
                                     LazyVerticalGrid(
-                                        columns = GridCells.Adaptive(minSize = 110.dp),
-                                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 156.dp + navBottomPadding),
-                                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        columns = GridCells.Fixed(compactColumns),
+                                        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 156.dp + navBottomPadding),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         modifier = Modifier.fillMaxSize(),
                                     ) {
                                         items(state.filteredNotes, key = { it.id }) { note ->
                                             NoteSmallGridBoxCard(
                                                 note = note,
                                                 category = catLookup[note.categoryId],
+                                                compact = true,
                                                 isSelected = note.id in state.selectedNoteIds || (isTwoPane && highlightedNote?.id == note.id),
                                                 onClick = { handleNoteClick(note) },
                                                 onLongClick = { onToggleSelectNote(note.id) },
@@ -980,24 +983,23 @@ fun DashboardScreen(
                                 }
 
                                 ViewMode.LARGE_GRID -> {
+                                    val largeColumns = if (!isTwoPane && availableWidth >= 600.dp) 3 else 2
                                     LazyVerticalGrid(
-                                        columns = GridCells.Adaptive(minSize = 280.dp),
+                                        columns = GridCells.Fixed(largeColumns),
                                         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 156.dp + navBottomPadding),
-                                        verticalArrangement = Arrangement.spacedBy(14.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                                         modifier = Modifier.fillMaxSize(),
                                     ) {
                                         items(state.filteredNotes, key = { it.id }) { note ->
-                                            NoteVaultCard(
+                                            NoteSmallGridBoxCard(
                                                 note = note,
                                                 category = catLookup[note.categoryId],
-                                                viewMode = ViewMode.LARGE_GRID,
+                                                compact = false,
                                                 isSelected = note.id in state.selectedNoteIds || (isTwoPane && highlightedNote?.id == note.id),
                                                 onClick = { handleNoteClick(note) },
                                                 onLongClick = { onToggleSelectNote(note.id) },
                                                 onToggleFavorite = { onToggleFavorite(note.id) },
-                                                onRestore = { onRestoreNote(note.id) },
-                                                onPermanentDelete = { onPermanentDeleteNote(note.id) },
                                             )
                                         }
                                     }
@@ -1305,6 +1307,7 @@ private fun NoteCompactListRow(
 private fun NoteSmallGridBoxCard(
     note: NoteSummary,
     category: CategoryItem?,
+    compact: Boolean = false,
     isSelected: Boolean = false,
     onClick: () -> Unit,
     onLongClick: () -> Unit = {},
@@ -1313,18 +1316,19 @@ private fun NoteSmallGridBoxCard(
     val isLocked = note.lockMode != NoteLockMode.NONE
     val catColor = Color(category?.colorHex ?: 0xFF06B6D4L)
     val topBarTextColor = if (catColor.luminance() > 0.36f) ObsidianVoid else Color.White
+    val cornerRadius = if (compact) 12 else 14
 
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .aspectRatio(0.95f)
+            .aspectRatio(if (compact) 0.92f else 0.95f)
             .frostedGlassCard(
                 accentColor = catColor,
-                cornerRadius = 14,
+                cornerRadius = cornerRadius,
                 isLocked = isLocked,
             )
             .then(
-                if (isSelected) Modifier.border(1.5.dp, ElectricCyan, RoundedCornerShape(14.dp))
+                if (isSelected) Modifier.border(1.5.dp, ElectricCyan, RoundedCornerShape(cornerRadius.dp))
                 else Modifier,
             )
             .combinedClickable(onClick = onClick, onLongClick = onLongClick)
@@ -1340,14 +1344,17 @@ private fun NoteSmallGridBoxCard(
                             listOf(catColor, catColor.copy(alpha = 0.80f)),
                         ),
                     )
-                    .padding(horizontal = 8.dp, vertical = 5.dp),
+                    .padding(
+                        horizontal = if (compact) 6.dp else 8.dp,
+                        vertical = if (compact) 3.dp else 5.dp,
+                    ),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text(
                     text = category?.name ?: "General",
                     style = MaterialTheme.typography.labelSmall.copy(
-                        fontSize = 10.sp,
+                        fontSize = if (compact) 9.sp else 10.sp,
                         fontWeight = FontWeight.Bold,
                     ),
                     color = topBarTextColor,
@@ -1360,14 +1367,14 @@ private fun NoteSmallGridBoxCard(
                         imageVector = Icons.Rounded.CheckCircle,
                         contentDescription = "Selected",
                         tint = topBarTextColor,
-                        modifier = Modifier.size(12.dp),
+                        modifier = Modifier.size(if (compact) 10.dp else 12.dp),
                     )
                 } else if (isLocked) {
                     Icon(
                         imageVector = Icons.Rounded.Lock,
                         contentDescription = "Note locked",
                         tint = topBarTextColor,
-                        modifier = Modifier.size(11.dp),
+                        modifier = Modifier.size(if (compact) 10.dp else 11.dp),
                     )
                 }
             }
@@ -1376,15 +1383,18 @@ private fun NoteSmallGridBoxCard(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .padding(start = 9.dp, end = 9.dp, top = 7.dp, bottom = 7.dp),
+                    .padding(
+                        horizontal = if (compact) 7.dp else 9.dp,
+                        vertical = if (compact) 5.dp else 7.dp,
+                    ),
                 verticalArrangement = Arrangement.SpaceBetween,
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(if (compact) 2.dp else 3.dp)) {
                     Text(
                         text = note.title,
                         style = MaterialTheme.typography.titleSmall.copy(
-                            fontSize = 12.5.sp,
-                            lineHeight = 16.sp,
+                            fontSize = if (compact) 11.sp else 12.5.sp,
+                            lineHeight = if (compact) 13.5.sp else 16.sp,
                             fontWeight = FontWeight.SemiBold,
                         ),
                         color = TextPrimary,
@@ -1400,11 +1410,13 @@ private fun NoteSmallGridBoxCard(
                                 imageVector = Icons.Rounded.Lock,
                                 contentDescription = null,
                                 tint = CyberViolet,
-                                modifier = Modifier.size(11.dp),
+                                modifier = Modifier.size(if (compact) 9.5.dp else 11.dp),
                             )
                             Text(
                                 text = if (note.lockMode == NoteLockMode.CUSTOM_PIN) "PIN locked" else "Key locked",
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = if (compact) 9.sp else 10.sp,
+                                ),
                                 color = CyberViolet,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -1414,8 +1426,8 @@ private fun NoteSmallGridBoxCard(
                         Text(
                             text = note.preview,
                             style = MaterialTheme.typography.bodySmall.copy(
-                                fontSize = 10.5.sp,
-                                lineHeight = 13.5.sp,
+                                fontSize = if (compact) 9.5.sp else 10.5.sp,
+                                lineHeight = if (compact) 12.sp else 13.5.sp,
                             ),
                             color = TextSecondary,
                             maxLines = 2,
@@ -1428,33 +1440,38 @@ private fun NoteSmallGridBoxCard(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(end = 22.dp),
+                        .padding(end = if (compact) 18.dp else 22.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    horizontalArrangement = Arrangement.spacedBy(if (compact) 3.dp else 5.dp),
                 ) {
                     if (note.trashedAt > 0L) {
                         val daysLeft = (((note.trashedAt + FilterKeys.TRASH_RETENTION_MS) - System.currentTimeMillis()) / (24L * 60L * 60L * 1000L))
                             .coerceIn(0L, FilterKeys.TRASH_RETENTION_DAYS.toLong())
                         Text(
                             text = "${daysLeft}d left",
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = if (compact) 8.5.sp else 9.5.sp),
                             color = VaultCrimson,
                             maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
                         )
                     } else {
                         Text(
                             text = FormatRelativeTime(note.updatedAt),
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = if (compact) 8.5.sp else 9.5.sp),
                             color = TextMuted,
                             maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
                         )
                     }
+                    val microIconSize = if (compact) 9.5.dp else 11.dp
                     if (note.checklistTotal > 0 && !isLocked) {
                         Icon(
                             imageVector = Icons.Rounded.CheckBox,
                             contentDescription = "Checklist",
                             tint = VaultEmerald,
-                            modifier = Modifier.size(11.dp),
+                            modifier = Modifier.size(microIconSize),
                         )
                     }
                     if (note.imageCount > 0 && !isLocked) {
@@ -1462,7 +1479,7 @@ private fun NoteSmallGridBoxCard(
                             imageVector = Icons.Rounded.Image,
                             contentDescription = "Images attached",
                             tint = ElectricCyan,
-                            modifier = Modifier.size(11.dp),
+                            modifier = Modifier.size(microIconSize),
                         )
                     }
                     if (note.reminder != null && note.reminder.enabled && !isLocked) {
@@ -1470,7 +1487,7 @@ private fun NoteSmallGridBoxCard(
                             imageVector = Icons.Rounded.NotificationsActive,
                             contentDescription = "Reminder scheduled",
                             tint = VaultAmber,
-                            modifier = Modifier.size(11.dp),
+                            modifier = Modifier.size(microIconSize),
                         )
                     }
                 }
@@ -1483,7 +1500,10 @@ private fun NoteSmallGridBoxCard(
                 .minimumInteractiveComponentSize()
                 .clip(CircleShape)
                 .clickable(onClick = onToggleFavorite)
-                .padding(end = 8.dp, bottom = 6.dp)
+                .padding(
+                    end = if (compact) 6.dp else 8.dp,
+                    bottom = if (compact) 4.dp else 6.dp,
+                )
                 .testTag("note_star_${note.id}"),
             contentAlignment = Alignment.BottomEnd,
         ) {
@@ -1491,7 +1511,7 @@ private fun NoteSmallGridBoxCard(
                 imageVector = if (note.isPinned) Icons.Rounded.Star else Icons.Rounded.StarOutline,
                 contentDescription = if (note.isPinned) "Remove from favorites" else "Add to favorites",
                 tint = if (note.isPinned) VaultAmber else TextMuted.copy(alpha = 0.72f),
-                modifier = Modifier.size(15.dp),
+                modifier = Modifier.size(if (compact) 13.dp else 15.dp),
             )
         }
     }
