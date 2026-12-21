@@ -1,0 +1,139 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidTimestamp(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    function isValidVaultBackupMeta(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        data.kdfSalt is string && data.kdfSalt.size() >= 1 && data.kdfSalt.size() <= 128 &&
+        data.kdfIterations is int && data.kdfIterations >= 10000 && data.kdfIterations <= 1000000 &&
+        data.cipher is string && data.cipher.size() >= 1 && data.cipher.size() <= 40 &&
+        data.schemaVersion is int && data.schemaVersion >= 1 && data.schemaVersion <= 20 &&
+        data.noteCount is int && data.noteCount >= 0 && data.noteCount <= 100000 &&
+        data.categoryCount is int && data.categoryCount >= 0 && data.categoryCount <= 1000 &&
+        data.checksum is string && data.checksum.size() >= 1 && data.checksum.size() <= 128 &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidEncryptedNote(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        data.categoryId is string && data.categoryId.size() >= 1 && data.categoryId.size() <= 128 &&
+        data.pinned is bool &&
+        data.lockMode in ['NONE', 'MASTER_KEY', 'CUSTOM_PIN'] &&
+        data.titleCiphertext is string && data.titleCiphertext.size() >= 1 && data.titleCiphertext.size() <= 8192 &&
+        data.titleIv is string && data.titleIv.size() >= 8 && data.titleIv.size() <= 128 &&
+        data.bodyCiphertext is string && data.bodyCiphertext.size() >= 1 && data.bodyCiphertext.size() <= 600000 &&
+        data.bodyIv is string && data.bodyIv.size() >= 8 && data.bodyIv.size() <= 128 &&
+        data.noteSalt is string && data.noteSalt.size() <= 128 &&
+        data.wordCount is int && data.wordCount >= 0 && data.wordCount <= 500000 &&
+        data.charCount is int && data.charCount >= 0 && data.charCount <= 2000000 &&
+        data.checklistTotal is int && data.checklistTotal >= 0 && data.checklistTotal <= 50000 &&
+        data.checklistDone is int && data.checklistDone >= 0 && data.checklistDone <= 50000 &&
+        data.clientCreatedAt is int && data.clientCreatedAt >= 0 &&
+        data.clientUpdatedAt is int && data.clientUpdatedAt >= 0 &&
+        data.versionHash is string && data.versionHash.size() >= 1 && data.versionHash.size() <= 128 &&
+        (!('archived' in data.keys()) || data.archived is bool) &&
+        (!('trashedAt' in data.keys()) || (data.trashedAt is int && data.trashedAt >= 0)) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidCategory(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+        data.colorHex is int &&
+        data.defaultCategory is bool &&
+        data.clientCreatedAt is int && data.clientCreatedAt >= 0 &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    match /users/{userId}/vault_backups/{backupId} {
+      allow get: if isOwner(userId) && isValidId(backupId);
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+        isValidId(backupId) &&
+        incoming().keys().hasAll(['userId', 'kdfSalt', 'kdfIterations', 'cipher', 'schemaVersion', 'noteCount', 'categoryCount', 'checksum', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['userId', 'kdfSalt', 'kdfIterations', 'cipher', 'schemaVersion', 'noteCount', 'categoryCount', 'checksum', 'createdAt', 'updatedAt']) &&
+        isValidVaultBackupMeta(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+        isValidId(backupId) &&
+        isValidVaultBackupMeta(incoming(), userId) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['kdfSalt', 'kdfIterations', 'cipher', 'schemaVersion', 'noteCount', 'categoryCount', 'checksum', 'updatedAt']);
+
+      allow delete: if isOwner(userId) && isValidId(backupId);
+    }
+
+    match /users/{userId}/encrypted_notes/{noteId} {
+      allow get: if isOwner(userId) && isValidId(noteId);
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+        isValidId(noteId) &&
+        incoming().keys().hasAll(['userId', 'categoryId', 'pinned', 'lockMode', 'titleCiphertext', 'titleIv', 'bodyCiphertext', 'bodyIv', 'noteSalt', 'wordCount', 'charCount', 'checklistTotal', 'checklistDone', 'clientCreatedAt', 'clientUpdatedAt', 'versionHash', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['userId', 'categoryId', 'pinned', 'lockMode', 'titleCiphertext', 'titleIv', 'bodyCiphertext', 'bodyIv', 'noteSalt', 'wordCount', 'charCount', 'checklistTotal', 'checklistDone', 'clientCreatedAt', 'clientUpdatedAt', 'versionHash', 'archived', 'trashedAt', 'createdAt', 'updatedAt']) &&
+        isValidEncryptedNote(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+        isValidId(noteId) &&
+        isValidEncryptedNote(incoming(), userId) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['categoryId', 'pinned', 'lockMode', 'titleCiphertext', 'titleIv', 'bodyCiphertext', 'bodyIv', 'noteSalt', 'wordCount', 'charCount', 'checklistTotal', 'checklistDone', 'clientUpdatedAt', 'versionHash', 'archived', 'trashedAt', 'updatedAt']);
+
+      allow delete: if isOwner(userId) && isValidId(noteId);
+    }
+
+    match /users/{userId}/categories/{categoryId} {
+      allow get: if isOwner(userId) && isValidId(categoryId);
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+        isValidId(categoryId) &&
+        incoming().keys().hasAll(['userId', 'name', 'colorHex', 'defaultCategory', 'clientCreatedAt', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['userId', 'name', 'colorHex', 'defaultCategory', 'clientCreatedAt', 'createdAt', 'updatedAt']) &&
+        isValidCategory(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+        isValidId(categoryId) &&
+        isValidCategory(incoming(), userId) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'colorHex', 'defaultCategory', 'updatedAt']);
+
+      allow delete: if isOwner(userId) && isValidId(categoryId);
+    }
+  }
+}

@@ -1,0 +1,77 @@
+{
+  "entities": {
+    "VaultBackupMeta": {
+      "title": "Vault Backup Metadata",
+      "description": "Zero-knowledge encryption envelope metadata for a user's encrypted cloud backup.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
+        "kdfSalt": { "type": "string", "description": "Base64-encoded 16-byte PBKDF2 salt." },
+        "kdfIterations": { "type": "integer", "description": "PBKDF2 iteration count." },
+        "cipher": { "type": "string", "description": "Cipher specification (AES-256-GCM)." },
+        "schemaVersion": { "type": "integer", "description": "Backup schema version." },
+        "noteCount": { "type": "integer", "description": "Number of encrypted notes in cloud backup." },
+        "categoryCount": { "type": "integer", "description": "Number of categories in cloud backup." },
+        "checksum": { "type": "string", "description": "SHA-256 integrity hash." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." }
+      },
+      "required": ["userId", "kdfSalt", "kdfIterations", "cipher", "schemaVersion", "noteCount", "categoryCount", "checksum", "createdAt", "updatedAt"]
+    },
+    "CloudEncryptedNote": {
+      "title": "Cloud Encrypted Note",
+      "description": "Strictly AES-256-GCM encrypted note ciphertext and non-secret structural metadata.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
+        "categoryId": { "type": "string", "description": "Associated category document ID." },
+        "pinned": { "type": "boolean", "description": "Whether the note is pinned." },
+        "lockMode": { "type": "string", "enum": ["NONE", "MASTER_KEY", "CUSTOM_PIN"], "description": "Two-tier lock mode." },
+        "titleCiphertext": { "type": "string", "description": "AES-256-GCM ciphertext of note title." },
+        "titleIv": { "type": "string", "description": "Base64 12-byte IV for title." },
+        "bodyCiphertext": { "type": "string", "description": "AES-256-GCM ciphertext of note body." },
+        "bodyIv": { "type": "string", "description": "Base64 12-byte IV for body." },
+        "noteSalt": { "type": "string", "description": "Optional per-note salt for CUSTOM_PIN mode." },
+        "wordCount": { "type": "integer", "description": "Non-sensitive word count metadata." },
+        "charCount": { "type": "integer", "description": "Non-sensitive character count metadata." },
+        "checklistTotal": { "type": "integer", "description": "Total checklist items." },
+        "checklistDone": { "type": "integer", "description": "Completed checklist items." },
+        "clientCreatedAt": { "type": "integer", "description": "Local creation epoch millis." },
+        "clientUpdatedAt": { "type": "integer", "description": "Local last-update epoch millis used for merge conflict resolution." },
+        "versionHash": { "type": "string", "description": "SHA-256 version digest." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." }
+      },
+      "required": ["userId", "categoryId", "pinned", "lockMode", "titleCiphertext", "titleIv", "bodyCiphertext", "bodyIv", "noteSalt", "wordCount", "charCount", "checklistTotal", "checklistDone", "clientCreatedAt", "clientUpdatedAt", "versionHash", "createdAt", "updatedAt"]
+    },
+    "CloudCategory": {
+      "title": "Cloud Category",
+      "description": "Synced vault category tag metadata.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
+        "name": { "type": "string", "description": "Category display name." },
+        "colorHex": { "type": "integer", "description": "ARGB hex color long." },
+        "defaultCategory": { "type": "boolean", "description": "Whether built-in default category." },
+        "clientCreatedAt": { "type": "integer", "description": "Local creation epoch millis." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." }
+      },
+      "required": ["userId", "name", "colorHex", "defaultCategory", "clientCreatedAt", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/vault_backups/{backupId}": {
+      "schema": { "$ref": "#/entities/VaultBackupMeta" },
+      "description": "Stores vault KDF and integrity metadata for the authenticated user."
+    },
+    "/users/{userId}/encrypted_notes/{noteId}": {
+      "schema": { "$ref": "#/entities/CloudEncryptedNote" },
+      "description": "Stores zero-knowledge AES-256-GCM encrypted note documents scoped per user."
+    },
+    "/users/{userId}/categories/{categoryId}": {
+      "schema": { "$ref": "#/entities/CloudCategory" },
+      "description": "Stores vault categories scoped per user."
+    }
+  }
+}

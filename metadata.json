@@ -1,0 +1,6 @@
+{
+  "name": "CipherVault",
+  "description": "Zero-knowledge encrypted notes and vault with AES-256-GCM, two-tier locks, biometric unlock, Google Drive sync, and encrypted .enc.json backup.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

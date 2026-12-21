@@ -1,0 +1,22 @@
+<resources>
+    <string name="app_name">CipherVault</string>
+    <string name="vault_tagline">Zero-Knowledge Encrypted Notes</string>
+    <string name="encryption_spec">AES-256-GCM · PBKDF2-SHA256</string>
+    <string name="sync_status_synced">Synced</string>
+    <string name="sync_status_syncing">Syncing</string>
+    <string name="sync_status_offline">Offline</string>
+    <string name="sync_status_unlinked">Unlinked</string>
+    <string name="sync_status_error">Error</string>
+    <string name="action_lock_vault">Lock Vault</string>
+    <string name="action_unlock_vault">Unlock Vault</string>
+    <string name="action_create_vault">Initialize Vault</string>
+    <string name="action_biometric_unlock">Biometric Unlock</string>
+    <string name="action_new_note">New Note</string>
+    <string name="action_sync_now">Sync Now</string>
+    <string name="action_export_backup">Export .enc.json</string>
+    <string name="action_import_backup">Import Backup</string>
+    <string name="action_wipe_vault">Wipe Local Vault</string>
+    <string name="privacy_blur_title">Vault Shield Active</string>
+    <string name="privacy_blur_subtitle">Content hidden while app is inactive</string>
+</resources>
+
