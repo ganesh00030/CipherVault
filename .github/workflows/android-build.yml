@@ -1,9 +1,29 @@
-name: Build CipherVault Signed Release APK
+name: Build & Release CipherVault APK
 
 on:
-  push:
-    branches: [ main ]
   workflow_dispatch:
+    inputs:
+      publish_release:
+        description: 'Publish signed APK to GitHub Releases'
+        type: boolean
+        default: true
+      release_tag:
+        description: 'Optional version tag (e.g. v1.1). Leave blank to use versionName from app/build.gradle.kts'
+        type: string
+        required: false
+        default: ''
+      release_notes:
+        description: 'Optional release notes (leave blank for auto-generated notes)'
+        type: string
+        required: false
+        default: ''
+      prerelease:
+        description: 'Mark as pre-release (beta/rc)'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -13,6 +33,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -25,6 +47,29 @@ jobs:
 
       - name: Ensure Gradle wrapper is executable
         run: chmod +x gradlew
+
+      - name: Resolve release version tag
+        id: version
+        env:
+          INPUT_TAG: ${{ inputs.release_tag }}
+        run: |
+          VERSION_NAME=$(grep -oE 'versionName[[:space:]]*=[[:space:]]*"[^"]+"' app/build.gradle.kts | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
+          VERSION_CODE=$(grep -oE 'versionCode[[:space:]]*=[[:space:]]*[0-9]+' app/build.gradle.kts | head -n1 | grep -oE '[0-9]+')
+          if [ -n "$INPUT_TAG" ]; then
+            TAG="$INPUT_TAG"
+          elif [ -n "$VERSION_NAME" ]; then
+            TAG="v${VERSION_NAME}"
+          else
+            TAG="v1.0"
+          fi
+          case "$TAG" in
+            v*|V*) ;;
+            *) TAG="v${TAG}" ;;
+          esac
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version_name=${VERSION_NAME:-1.0}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${VERSION_CODE:-1}" >> "$GITHUB_OUTPUT"
+          echo "Resolved release tag: ${TAG} (build ${VERSION_CODE:-1})"
 
       - name: Restore release keystore from secret
         env:
@@ -66,12 +111,42 @@ jobs:
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: ./gradlew :app:assembleRelease
 
+      - name: Prepare versioned release APK
+        id: apk
+        env:
+          RELEASE_TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          APK_SOURCE=$(find app/build/outputs/apk/release -maxdepth 1 -name '*.apk' | head -n1)
+          if [ -z "$APK_SOURCE" ]; then
+            echo "::error::No release APK found in app/build/outputs/apk/release"
+            exit 1
+          fi
+          mkdir -p release-assets
+          APK_NAME="CipherVault-${RELEASE_TAG}-release.apk"
+          cp "$APK_SOURCE" "release-assets/${APK_NAME}"
+          echo "path=release-assets/${APK_NAME}" >> "$GITHUB_OUTPUT"
+          echo "name=${APK_NAME}" >> "$GITHUB_OUTPUT"
+          echo "Prepared release asset: release-assets/${APK_NAME}"
+
       - name: Upload Signed Release APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: ciphervault-release-apk
-          path: app/build/outputs/apk/release/*.apk
+          path: ${{ steps.apk.outputs.path }}
           retention-days: 14
+
+      - name: Publish GitHub Release
+        if: ${{ inputs.publish_release == true }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.version.outputs.tag }}
+          name: CipherVault ${{ steps.version.outputs.tag }} (build ${{ steps.version.outputs.version_code }})
+          body: ${{ inputs.release_notes }}
+          generate_release_notes: ${{ inputs.release_notes == '' }}
+          prerelease: ${{ inputs.prerelease == true }}
+          files: ${{ steps.apk.outputs.path }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Clean up temporary keystore
         if: always()

@@ -43,6 +43,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.automirrored.rounded.ViewList
 import androidx.compose.material.icons.rounded.Add
@@ -95,6 +96,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -103,7 +105,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
@@ -175,12 +178,22 @@ fun DashboardScreen(
     onArchiveNote: (String, Boolean) -> Unit = { _, _ -> },
 ) {
     val isSelectionMode = state.selectedNoteIds.isNotEmpty()
+    var isSearchOpen by remember { mutableStateOf(state.searchQuery.isNotEmpty()) }
+    val searchFocusRequester = remember { FocusRequester() }
     BackHandler(enabled = isSelectionMode) { onClearSelection() }
+    BackHandler(enabled = !isSelectionMode && isSearchOpen) {
+        isSearchOpen = false
+        if (state.searchQuery.isNotEmpty()) onSearchChange("")
+    }
+    LaunchedEffect(isSearchOpen) {
+        if (isSearchOpen) {
+            runCatching { searchFocusRequester.requestFocus() }
+        }
+    }
 
     var sortMenuExpanded by remember { mutableStateOf(false) }
     var viewMenuExpanded by remember { mutableStateOf(false) }
     var moveCatMenuExpanded by remember { mutableStateOf(false) }
-    var searchFocused by remember { mutableStateOf(false) }
     var showEmptyTrashConfirm by remember { mutableStateOf(false) }
     var showBulkPermanentDeleteConfirm by remember { mutableStateOf(false) }
     var selectedDetailNoteId by remember { mutableStateOf<String?>(null) }
@@ -351,117 +364,68 @@ fun DashboardScreen(
                         }
                     }
                 }
-            } else {
+            } else if (isSearchOpen) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top))
-                        .padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 6.dp),
+                        .padding(start = 6.dp, end = 12.dp, top = 10.dp, bottom = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Text(
-                                text = "CipherVault",
-                                style = MaterialTheme.typography.headlineMedium,
-                                color = TextPrimary,
-                                maxLines = 1,
-                            )
-                            SyncStatusPill(
-                                status = state.syncStatus,
-                                onClick = onSyncPillClick,
-                            )
-                        }
-                        Text(
-                            text = "${state.allNotes.size} encrypted · AES-256-GCM",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = TextMuted,
+                    IconButton(
+                        onClick = {
+                            isSearchOpen = false
+                            if (state.searchQuery.isNotEmpty()) onSearchChange("")
+                        },
+                        modifier = Modifier.testTag("close_search_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                            contentDescription = "Close search",
+                            tint = TextPrimary,
                         )
                     }
-
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (state.lanServer.isRunning) {
-                            IconButton(
-                                onClick = onOpenSettings,
-                                modifier = Modifier.testTag("pc_access_status_button"),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Computer,
-                                    contentDescription = "PC Web Access active",
-                                    tint = VaultEmerald,
-                                )
+                    OutlinedTextField(
+                        value = state.searchQuery,
+                        onValueChange = onSearchChange,
+                        singleLine = true,
+                        placeholder = {
+                            Text(
+                                "Search notes, categories…",
+                                color = TextMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        },
+                        trailingIcon = {
+                            if (state.searchQuery.isNotEmpty()) {
+                                IconButton(
+                                    onClick = { onSearchChange("") },
+                                    modifier = Modifier.testTag("clear_search_button"),
+                                ) {
+                                    Icon(Icons.Rounded.Close, contentDescription = "Clear search", tint = TextSecondary)
+                                }
                             }
-                        }
-                        IconButton(
-                            onClick = onOpenSettings,
-                            modifier = Modifier.testTag("open_settings_button"),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Settings,
-                                contentDescription = "Security and backup settings",
-                                tint = TextSecondary,
-                            )
-                        }
-                        IconButton(
-                            onClick = onLockVault,
-                            modifier = Modifier.testTag("global_lock_button"),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Lock,
-                                contentDescription = "Lock vault immediately",
-                                tint = ElectricCyan,
-                            )
-                        }
-                    }
-                }
-            }
-
-            // Search bar with smart token focus detection
-            OutlinedTextField(
-                value = state.searchQuery,
-                onValueChange = onSearchChange,
-                singleLine = true,
-                placeholder = {
-                    Text(
-                        "Search notes, categories, or has:image is:locked…",
-                        color = TextMuted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedContainerColor = activeAccent.copy(alpha = 0.14f),
+                            unfocusedContainerColor = Color.White.copy(alpha = 0.06f),
+                            focusedBorderColor = activeAccent,
+                            unfocusedBorderColor = activeAccent.copy(alpha = 0.30f),
+                            focusedTextColor = TextPrimary,
+                            unfocusedTextColor = TextPrimary,
+                            cursorColor = activeAccent,
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .focusRequester(searchFocusRequester)
+                            .testTag("dashboard_search_input"),
                     )
-                },
-                leadingIcon = {
-                    Icon(Icons.Rounded.Search, contentDescription = null, tint = activeAccent)
-                },
-                trailingIcon = {
-                    if (state.searchQuery.isNotEmpty()) {
-                        IconButton(onClick = { onSearchChange("") }) {
-                            Icon(Icons.Rounded.Close, contentDescription = "Clear search", tint = TextSecondary)
-                        }
-                    }
-                },
-                shape = RoundedCornerShape(14.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedContainerColor = activeAccent.copy(alpha = 0.14f),
-                    unfocusedContainerColor = Color.White.copy(alpha = 0.06f),
-                    focusedBorderColor = activeAccent,
-                    unfocusedBorderColor = activeAccent.copy(alpha = 0.30f),
-                    focusedTextColor = TextPrimary,
-                    unfocusedTextColor = TextPrimary,
-                    cursorColor = activeAccent,
-                ),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 6.dp)
-                    .onFocusChanged { searchFocused = it.isFocused }
-                    .testTag("dashboard_search_input"),
-            )
+                }
 
-            // Quick smart search filter tokens
-            if (searchFocused || state.searchQuery.isNotEmpty()) {
+                // Quick smart search filter tokens while search is open
                 val quickTokens = listOf(
                     "has:image" to ElectricCyan,
                     "has:reminder" to VaultAmber,
@@ -505,6 +469,83 @@ fun DashboardScreen(
                                 selectedBorderColor = accent,
                             ),
                         )
+                    }
+                }
+            } else {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top))
+                        .padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = "CipherVault",
+                                style = MaterialTheme.typography.headlineMedium,
+                                color = TextPrimary,
+                                maxLines = 1,
+                            )
+                            SyncStatusPill(
+                                status = state.syncStatus,
+                                onClick = onSyncPillClick,
+                            )
+                        }
+                        Text(
+                            text = "${state.allNotes.size} encrypted · AES-256-GCM",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextMuted,
+                        )
+                    }
+
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(
+                            onClick = { isSearchOpen = true },
+                            modifier = Modifier.testTag("open_search_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Search,
+                                contentDescription = "Search notes",
+                                tint = activeAccent,
+                            )
+                        }
+                        if (state.lanServer.isRunning) {
+                            IconButton(
+                                onClick = onOpenSettings,
+                                modifier = Modifier.testTag("pc_access_status_button"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Computer,
+                                    contentDescription = "PC Web Access active",
+                                    tint = VaultEmerald,
+                                )
+                            }
+                        }
+                        IconButton(
+                            onClick = onOpenSettings,
+                            modifier = Modifier.testTag("open_settings_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Settings,
+                                contentDescription = "Security and backup settings",
+                                tint = TextSecondary,
+                            )
+                        }
+                        IconButton(
+                            onClick = onLockVault,
+                            modifier = Modifier.testTag("global_lock_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Lock,
+                                contentDescription = "Lock vault immediately",
+                                tint = ElectricCyan,
+                            )
+                        }
                     }
                 }
             }

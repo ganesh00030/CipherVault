@@ -133,6 +133,7 @@ sealed interface VaultScreen {
         val startAsChecklist: Boolean = false,
     ) : VaultScreen
     data object Settings : VaultScreen
+    data object Updater : VaultScreen
 }
 
 sealed interface PendingUnlockAction {

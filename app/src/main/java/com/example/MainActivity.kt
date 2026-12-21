@@ -50,6 +50,7 @@ import com.example.ui.screens.CategoryManagerSheet
 import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.NoteEditorScreen
 import com.example.ui.screens.SettingsSecurityScreen
+import com.example.ui.screens.UpdaterSettingsScreen
 import com.example.ui.screens.VaultLockScreen
 import com.example.ui.theme.CipherVaultTheme
 import com.example.ui.theme.CyberSlateElevated
@@ -225,6 +226,15 @@ class MainActivity : FragmentActivity() {
                 }
             }
 
+            // SAF APK file picker for in-app manual updates (zero broad storage permissions)
+            val apkPickerLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.OpenDocument(),
+            ) { uri: Uri? ->
+                if (uri != null) {
+                    viewModel.stageLocalApkUpdate(uri)
+                }
+            }
+
             CipherVaultTheme {
                 Surface(
                     color = ObsidianVoid,
@@ -356,7 +366,39 @@ class MainActivity : FragmentActivity() {
                                                 onChangeMasterPassword = viewModel::changeMasterPassword,
                                                 onSetDuressPin = viewModel::setDuressPin,
                                                 onClearDuressPin = viewModel::clearDuressPin,
+                                                onQuickCheckUpdates = { viewModel.checkGitHubReleases() },
+                                                onOpenUpdater = viewModel::navigateToUpdater,
                                                 onWipeVault = viewModel::wipeLocalVault,
+                                            )
+                                        }
+
+                                        is VaultScreen.Updater -> {
+                                            UpdaterSettingsScreen(
+                                                prefs = state.prefs,
+                                                updateState = state.updateState,
+                                                canInstallPackages = state.canInstallUpdates,
+                                                cachedApksSizeBytes = state.cachedUpdateBytes,
+                                                onBack = viewModel::navigateToSettings,
+                                                onCheckGitHubReleases = { repo, pre ->
+                                                    viewModel.checkGitHubReleases(repo, pre)
+                                                },
+                                                onSaveGithubRepo = viewModel::saveGithubRepoSlug,
+                                                onIncludePreReleasesChange = viewModel::setIncludePreReleases,
+                                                onAutoCheckUpdatesChange = viewModel::setAutoCheckUpdates,
+                                                onDownloadUpdate = viewModel::downloadUpdateApk,
+                                                onCancelDownload = viewModel::cancelUpdateDownload,
+                                                onInstallStagedApk = viewModel::installStagedUpdate,
+                                                onPickLocalApk = {
+                                                    apkPickerLauncher.launch(
+                                                        arrayOf(
+                                                            "application/vnd.android.package-archive",
+                                                            "application/octet-stream",
+                                                        ),
+                                                    )
+                                                },
+                                                onCheckCustomUrl = viewModel::checkUpdateFromUrl,
+                                                onOpenInstallPermissionSettings = viewModel::openInstallPermissionSettings,
+                                                onClearUpdateCache = viewModel::clearUpdateCache,
                                             )
                                         }
                                     }

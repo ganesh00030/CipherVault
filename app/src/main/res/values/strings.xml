@@ -18,5 +18,13 @@
     <string name="action_wipe_vault">Wipe Local Vault</string>
     <string name="privacy_blur_title">Vault Shield Active</string>
     <string name="privacy_blur_subtitle">Content hidden while app is inactive</string>
+    <string name="app_updates_title">App Updates</string>
+    <string name="app_updates_screen_title">In-App Updater</string>
+    <string name="app_updates_check_github">Check for Updates</string>
+    <string name="app_updates_check">Check URL</string>
+    <string name="app_updates_install_file">Install APK File</string>
+    <string name="app_updates_install_now">Install Update</string>
+    <string name="app_updates_download">Download APK</string>
+    <string name="app_updates_url_hint">https://… (update.json or direct .apk)</string>
 </resources>
 

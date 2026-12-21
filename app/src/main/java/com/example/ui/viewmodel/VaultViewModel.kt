@@ -23,6 +23,8 @@ import com.example.data.model.SyncLogItem
 import com.example.data.model.SyncStatus
 import com.example.data.model.VaultScreen
 import com.example.data.model.ViewMode
+import com.example.services.AppUpdateState
+import com.example.services.AppUpdaterService
 import com.example.services.BackupService
 import com.example.services.BiometricCapability
 import com.example.services.BiometricService
@@ -82,6 +84,9 @@ data class VaultUiState(
     val googleAccountEmail: String = "",
     val notePinError: String? = null,
     val lanServer: LanServerState = LanServerState(),
+    val updateState: AppUpdateState = AppUpdateState.Idle,
+    val canInstallUpdates: Boolean = false,
+    val cachedUpdateBytes: Long = 0L,
 )
 
 data class EditorDraftSnapshot(
@@ -106,6 +111,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     val backupService = BackupService(storage, crypto)
     val cloudBackupService = CloudBackupService(application, storage, crypto)
     val biometricService = BiometricService(application)
+    val appUpdaterService = AppUpdaterService(application)
     val lanServer = LanWebServer(
         context = application,
         storage = storage,
@@ -139,6 +145,9 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     private val _googleAccountEmail = MutableStateFlow("")
     private val _isGoogleSigningIn = MutableStateFlow(false)
     private val _hasWrappedKey = MutableStateFlow(biometricService.hasWrappedSessionKey())
+    private val _appUpdateState = MutableStateFlow<AppUpdateState>(AppUpdateState.Idle)
+    private val _canInstallUpdates = MutableStateFlow(appUpdaterService.canInstallPackages())
+    private val _cachedUpdateBytes = MutableStateFlow(appUpdaterService.cachedApksSizeBytes())
 
     private val _toastEvents = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val toastEvents: SharedFlow<String> = _toastEvents.asSharedFlow()
@@ -151,6 +160,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     private var backgroundTimestamp: Long = 0L
     private var activeLockedNotePausedAt: Long = 0L
     private var lastAutoSyncedUid: String? = null
+    private var hasAutoCheckedUpdatesThisSession = false
     private var activeDraftSnapshot: EditorDraftSnapshot? = null
 
     private val filterBundle = combine(
@@ -344,8 +354,16 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     val uiState: StateFlow<VaultUiState> = combine(
         baseUiState,
         lanServer.state,
-    ) { base, lan ->
-        base.copy(lanServer = lan)
+        _appUpdateState,
+        _canInstallUpdates,
+        _cachedUpdateBytes,
+    ) { base, lan, update, canInstall, cachedBytes ->
+        base.copy(
+            lanServer = lan,
+            updateState = update,
+            canInstallUpdates = canInstall,
+            cachedUpdateBytes = cachedBytes,
+        )
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
@@ -483,6 +501,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             registerUserInteraction()
         }
         refreshSyncBaselineStatus()
+        refreshUpdaterStatus()
         lanServer.purgeExpiredAndPublish()
         if (_isUnlocked.value && !_isDecoyMode.value && crypto.isUnlocked()) {
             viewModelScope.launch {
@@ -557,6 +576,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                 if (cloudBackupService.isSignedIn() && preferences.current().autoSyncEnabled) {
                     triggerCloudSync(silentIfUnchanged = true)
                 }
+                maybeAutoCheckUpdatesOnUnlock()
             } else if (storage.verifyDuressPin(masterPassword)) {
                 _isAuthenticating.value = false
                 enterDecoyMode()
@@ -603,6 +623,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                         if (cloudBackupService.isSignedIn() && preferences.current().autoSyncEnabled) {
                             triggerCloudSync(silentIfUnchanged = true)
                         }
+                        maybeAutoCheckUpdatesOnUnlock()
                     }
                 } else {
                     _authError.value = "Biometric key invalid — please enter Master Password"
@@ -1218,6 +1239,12 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         _currentScreen.value = VaultScreen.Settings
     }
 
+    fun navigateToUpdater() {
+        registerUserInteraction()
+        refreshUpdaterStatus()
+        _currentScreen.value = VaultScreen.Updater
+    }
+
     fun setCategoryManagerVisible(visible: Boolean) {
         _showCategoryManager.value = visible
     }
@@ -1342,6 +1369,175 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     fun setAutoSync(enabled: Boolean) {
         viewModelScope.launch {
             storage.setAutoSync(enabled)
+        }
+    }
+
+    private fun refreshUpdaterStatus() {
+        _canInstallUpdates.value = appUpdaterService.canInstallPackages()
+        _cachedUpdateBytes.value = appUpdaterService.cachedApksSizeBytes()
+    }
+
+    private fun maybeAutoCheckUpdatesOnUnlock() {
+        if (hasAutoCheckedUpdatesThisSession || _isDecoyMode.value) return
+        viewModelScope.launch {
+            val prefs = preferences.current()
+            if (prefs.autoCheckUpdates && cloudBackupService.isNetworkOnline()) {
+                hasAutoCheckedUpdatesThisSession = true
+                checkGitHubReleases(
+                    repoInput = prefs.githubRepoSlug,
+                    includePreReleases = prefs.includePreReleases,
+                    silentIfUpToDate = true,
+                )
+            }
+        }
+    }
+
+    fun checkGitHubReleases(
+        repoInput: String = uiState.value.prefs.githubRepoSlug,
+        includePreReleases: Boolean = uiState.value.prefs.includePreReleases,
+        silentIfUpToDate: Boolean = false,
+    ) {
+        val parsed = AppUpdaterService.parseGitHubRepo(repoInput)
+        if (parsed == null) {
+            if (!silentIfUpToDate) {
+                _appUpdateState.value = AppUpdateState.Error(
+                    "Enter a valid GitHub repo (owner/repo, e.g. ganesh00030/CipherVault).",
+                )
+            }
+            return
+        }
+        val normalizedSlug = "${parsed.first}/${parsed.second}"
+        registerUserInteraction()
+        viewModelScope.launch {
+            storage.setGithubRepoSlug(normalizedSlug)
+            if (!silentIfUpToDate) {
+                _appUpdateState.value = AppUpdateState.Checking
+            }
+            val result = appUpdaterService.checkGitHubReleases(normalizedSlug, includePreReleases)
+            if (result !is AppUpdateState.Error) {
+                storage.setLastUpdateCheckAt(System.currentTimeMillis())
+            }
+            if (!silentIfUpToDate || result is AppUpdateState.UpdateAvailable) {
+                _appUpdateState.value = result
+            }
+            if (result is AppUpdateState.UpdateAvailable) {
+                emitToast("Update v${result.versionName} available on GitHub")
+            } else if (!silentIfUpToDate && result is AppUpdateState.UpToDate) {
+                emitToast("CipherVault is up to date")
+            }
+            refreshUpdaterStatus()
+        }
+    }
+
+    fun saveGithubRepoSlug(repoInput: String) {
+        val parsed = AppUpdaterService.parseGitHubRepo(repoInput)
+        if (parsed == null) {
+            emitToast("Invalid repo format — use owner/repo")
+            return
+        }
+        val normalizedSlug = "${parsed.first}/${parsed.second}"
+        viewModelScope.launch {
+            storage.setGithubRepoSlug(normalizedSlug)
+            emitToast("Saved GitHub repo: $normalizedSlug")
+        }
+    }
+
+    fun setIncludePreReleases(enabled: Boolean) {
+        viewModelScope.launch {
+            storage.setIncludePreReleases(enabled)
+            emitToast(if (enabled) "Pre-releases included" else "Stable releases only")
+        }
+    }
+
+    fun setAutoCheckUpdates(enabled: Boolean) {
+        viewModelScope.launch {
+            storage.setAutoCheckUpdates(enabled)
+            emitToast(if (enabled) "Auto-check on unlock enabled" else "Auto-check disabled")
+        }
+    }
+
+    fun checkUpdateFromUrl(rawUrl: String) {
+        val trimmed = rawUrl.trim()
+        if (trimmed.isEmpty()) {
+            _appUpdateState.value = AppUpdateState.Error("Enter an https:// update.json or .apk URL first.")
+            return
+        }
+        registerUserInteraction()
+        viewModelScope.launch {
+            storage.setUpdateSourceUrl(trimmed)
+            _appUpdateState.value = AppUpdateState.Checking
+            val result = appUpdaterService.checkOrDownloadFromUrl(trimmed) { percent, downloaded, total ->
+                _appUpdateState.value = AppUpdateState.Downloading(percent, downloaded, total)
+            }
+            _appUpdateState.value = result
+            refreshUpdaterStatus()
+        }
+    }
+
+    fun downloadUpdateApk(apkUrl: String) {
+        registerUserInteraction()
+        viewModelScope.launch {
+            _appUpdateState.value = AppUpdateState.Downloading(0, 0L, -1L)
+            val result = appUpdaterService.downloadAndVerifyApk(apkUrl) { percent, downloaded, total ->
+                _appUpdateState.value = AppUpdateState.Downloading(percent, downloaded, total)
+            }
+            _appUpdateState.value = result
+            refreshUpdaterStatus()
+            if (result is AppUpdateState.ReadyToInstall) {
+                emitToast("Update v${result.versionName} verified — ready to install")
+            }
+        }
+    }
+
+    fun cancelUpdateDownload() {
+        appUpdaterService.cancelActiveDownload()
+        _appUpdateState.value = AppUpdateState.Idle
+        refreshUpdaterStatus()
+        emitToast("Update download cancelled")
+    }
+
+    fun clearUpdateCache() {
+        appUpdaterService.clearCachedApks()
+        if (_appUpdateState.value is AppUpdateState.ReadyToInstall) {
+            _appUpdateState.value = AppUpdateState.Idle
+        }
+        refreshUpdaterStatus()
+        emitToast("Cleared cached update APK files")
+    }
+
+    fun openInstallPermissionSettings() {
+        val opened = appUpdaterService.openInstallUnknownAppsSettings()
+        if (!opened) {
+            emitToast("Open Android Settings → Apps → CipherVault → Install unknown apps")
+        }
+    }
+
+    fun stageLocalApkUpdate(uri: android.net.Uri) {
+        registerUserInteraction()
+        viewModelScope.launch {
+            _appUpdateState.value = AppUpdateState.Downloading(-1, 0L, -1L)
+            val result = appUpdaterService.stageAndVerifyLocalApk(uri)
+            _appUpdateState.value = result
+            refreshUpdaterStatus()
+            if (result is AppUpdateState.ReadyToInstall) {
+                emitToast("APK verified (v${result.versionName}) — tap Install Update")
+            }
+        }
+    }
+
+    fun installStagedUpdate(apkPath: String) {
+        registerUserInteraction()
+        when (val result = appUpdaterService.launchInstaller(apkPath)) {
+            AppUpdaterService.InstallLaunchResult.Launched -> {
+                emitToast("Opening Android package installer…")
+            }
+            AppUpdaterService.InstallLaunchResult.PermissionRequired -> {
+                emitToast("Allow 'Install unknown apps' for CipherVault, then tap Install Update again")
+            }
+            is AppUpdaterService.InstallLaunchResult.Error -> {
+                _appUpdateState.value = AppUpdateState.Error(result.message)
+                emitToast(result.message)
+            }
         }
     }
 

@@ -664,6 +664,11 @@ class StorageService(
     suspend fun setGridView(isGrid: Boolean) = preferences.setGridView(isGrid)
     suspend fun setViewMode(mode: ViewMode) = preferences.setViewMode(mode)
     suspend fun setAutoSync(enabled: Boolean) = preferences.setAutoSync(enabled)
+    suspend fun setUpdateSourceUrl(url: String) = preferences.setUpdateSourceUrl(url)
+    suspend fun setGithubRepoSlug(repoSlug: String) = preferences.setGithubRepoSlug(repoSlug)
+    suspend fun setIncludePreReleases(enabled: Boolean) = preferences.setIncludePreReleases(enabled)
+    suspend fun setAutoCheckUpdates(enabled: Boolean) = preferences.setAutoCheckUpdates(enabled)
+    suspend fun setLastUpdateCheckAt(timestamp: Long) = preferences.setLastUpdateCheckAt(timestamp)
 
     suspend fun wipeLocalVault() {
         crypto.lockAndPurge()

@@ -6,7 +6,9 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.test.core.app.ApplicationProvider
+import com.example.services.AppUpdaterService
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -36,5 +38,25 @@ class ExampleRobolectricTest {
       val flags = activity.window.attributes.flags
       assertEquals(0, flags and WindowManager.LayoutParams.FLAG_SECURE)
     }
+  }
+
+  @Test
+  fun `github updater parses repo slugs and compares versions accurately`() {
+    assertEquals(
+      "ganesh00030" to "CipherVault",
+      AppUpdaterService.parseGitHubRepo("ganesh00030/CipherVault"),
+    )
+    assertEquals(
+      "ganesh00030" to "CipherVault",
+      AppUpdaterService.parseGitHubRepo("https://github.com/ganesh00030/CipherVault.git"),
+    )
+    assertNull(AppUpdaterService.parseGitHubRepo("https://evil.example/a/b/c"))
+    assertNull(AppUpdaterService.parseGitHubRepo("../etc/passwd"))
+
+    assertTrue(AppUpdaterService.compareSemanticVersions("v1.1", "1.0") > 0)
+    assertTrue(AppUpdaterService.compareSemanticVersions("v1.10.0", "1.2.9") > 0)
+    assertEquals(0, AppUpdaterService.compareSemanticVersions("v1.0.0", "1.0"))
+    assertTrue(AppUpdaterService.compareSemanticVersions("v1.0-beta.1", "1.0") < 0)
+    assertTrue(AppUpdaterService.compareSemanticVersions("v0.9", "1.0") < 0)
   }
 }

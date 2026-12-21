@@ -78,9 +78,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.AutoLockOption
-import com.example.data.model.CryptoSpecs
 import com.example.data.model.NoteLockTimeout
 import com.example.data.model.SyncStatus
+import com.example.ui.components.AppUpdateCard
 import com.example.ui.components.ChangeMasterPasswordDialog
 import com.example.ui.components.DuressPinDialog
 import com.example.ui.components.FormatRelativeTime
@@ -128,6 +128,8 @@ fun SettingsSecurityScreen(
     onChangeMasterPassword: (String, String, (String?) -> Unit) -> Unit,
     onSetDuressPin: (String) -> Unit,
     onClearDuressPin: () -> Unit,
+    onQuickCheckUpdates: () -> Unit,
+    onOpenUpdater: () -> Unit,
     onWipeVault: () -> Unit,
 ) {
     BackHandler { onBack() }
@@ -185,16 +187,7 @@ fun SettingsSecurityScreen(
                 .padding(horizontal = 16.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            // 1. Encryption Specs
-            SettingsCard(title = "Zero-Knowledge Cryptography", icon = Icons.Rounded.Security, accent = ElectricCyan) {
-                SpecRow("Cipher", CryptoSpecs.CIPHER_ALGORITHM)
-                SpecRow("KDF", "${CryptoSpecs.KDF_ALGORITHM} (${CryptoSpecs.PBKDF2_ITERATIONS} rounds)")
-                SpecRow("Salt / IV", "${CryptoSpecs.SALT_BYTES}-byte salt · ${CryptoSpecs.IV_BYTES}-byte random IV")
-                SpecRow("Key Storage", "RAM only — purged on lock or timeout")
-                SpecRow("Note Count", "${state.allNotes.size} encrypted entries in Room")
-            }
-
-            // 2. Auto-lock & Biometrics
+            // 1. Auto-lock & Biometrics
             SettingsCard(title = "Vault Lock & Privacy Shield", icon = Icons.Rounded.LockClock, accent = CyberViolet) {
                 Text("Inactivity Auto-Lock Timer", style = MaterialTheme.typography.labelLarge, color = TextSecondary)
                 FlowRow(
@@ -690,6 +683,13 @@ fun SettingsSecurityScreen(
                 }
             }
 
+            // 4b. In-App Updater (GitHub Releases)
+            AppUpdateCard(
+                updateState = state.updateState,
+                onCheckNow = onQuickCheckUpdates,
+                onOpenUpdater = onOpenUpdater,
+            )
+
             // 5. Sync Audit Logs
             SettingsCard(title = "Sync & Security Audit Log", icon = Icons.Rounded.Security, accent = TextSecondary) {
                 if (state.syncLogs.isEmpty()) {
@@ -850,23 +850,6 @@ private fun SettingsCard(
             Text(text = title, style = MaterialTheme.typography.titleMedium, color = TextPrimary)
         }
         content()
-    }
-}
-
-@Composable
-private fun SpecRow(label: String, value: String) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Text(text = label, style = MaterialTheme.typography.bodySmall, color = TextMuted)
-        Text(
-            text = value,
-            style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
-            color = TextPrimary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
     }
 }
 

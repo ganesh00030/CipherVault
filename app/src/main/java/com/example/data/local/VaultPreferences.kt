@@ -39,8 +39,17 @@ data class VaultPrefsState(
     val lastSyncedAt: Long = 0L,
     val duressSaltBase64: String = "",
     val duressVerifierBase64: String = "",
+    val updateSourceUrl: String = "",
+    val githubRepoSlug: String = DEFAULT_GITHUB_REPO,
+    val includePreReleases: Boolean = false,
+    val autoCheckUpdates: Boolean = false,
+    val lastUpdateCheckAt: Long = 0L,
 ) {
     val hasDuressPin: Boolean get() = duressSaltBase64.isNotBlank() && duressVerifierBase64.isNotBlank()
+
+    companion object {
+        const val DEFAULT_GITHUB_REPO = "ganesh00030/CipherVault"
+    }
 }
 
 class VaultPreferences(private val context: Context) {
@@ -61,6 +70,11 @@ class VaultPreferences(private val context: Context) {
         val LAST_SYNCED_AT = longPreferencesKey("last_synced_at")
         val DURESS_SALT = stringPreferencesKey("duress_salt_b64")
         val DURESS_VERIFIER = stringPreferencesKey("duress_verifier_b64")
+        val UPDATE_SOURCE_URL = stringPreferencesKey("update_source_url")
+        val GITHUB_REPO_SLUG = stringPreferencesKey("github_repo_slug")
+        val INCLUDE_PRERELEASES = booleanPreferencesKey("include_prereleases")
+        val AUTO_CHECK_UPDATES = booleanPreferencesKey("auto_check_updates")
+        val LAST_UPDATE_CHECK_AT = longPreferencesKey("last_update_check_at")
     }
 
     val stateFlow: Flow<VaultPrefsState> = context.vaultDataStore.data.map { prefs ->
@@ -95,6 +109,11 @@ class VaultPreferences(private val context: Context) {
             lastSyncedAt = prefs[Keys.LAST_SYNCED_AT] ?: 0L,
             duressSaltBase64 = prefs[Keys.DURESS_SALT].orEmpty(),
             duressVerifierBase64 = prefs[Keys.DURESS_VERIFIER].orEmpty(),
+            updateSourceUrl = prefs[Keys.UPDATE_SOURCE_URL].orEmpty(),
+            githubRepoSlug = prefs[Keys.GITHUB_REPO_SLUG].orEmpty().ifBlank { VaultPrefsState.DEFAULT_GITHUB_REPO },
+            includePreReleases = prefs[Keys.INCLUDE_PRERELEASES] ?: false,
+            autoCheckUpdates = prefs[Keys.AUTO_CHECK_UPDATES] ?: false,
+            lastUpdateCheckAt = prefs[Keys.LAST_UPDATE_CHECK_AT] ?: 0L,
         )
     }
 
@@ -172,6 +191,27 @@ class VaultPreferences(private val context: Context) {
             prefs.remove(Keys.DURESS_SALT)
             prefs.remove(Keys.DURESS_VERIFIER)
         }
+    }
+
+    suspend fun setUpdateSourceUrl(url: String) {
+        context.vaultDataStore.edit { it[Keys.UPDATE_SOURCE_URL] = url.trim() }
+    }
+
+    suspend fun setGithubRepoSlug(repoSlug: String) {
+        val clean = repoSlug.trim().ifBlank { VaultPrefsState.DEFAULT_GITHUB_REPO }
+        context.vaultDataStore.edit { it[Keys.GITHUB_REPO_SLUG] = clean }
+    }
+
+    suspend fun setIncludePreReleases(enabled: Boolean) {
+        context.vaultDataStore.edit { it[Keys.INCLUDE_PRERELEASES] = enabled }
+    }
+
+    suspend fun setAutoCheckUpdates(enabled: Boolean) {
+        context.vaultDataStore.edit { it[Keys.AUTO_CHECK_UPDATES] = enabled }
+    }
+
+    suspend fun setLastUpdateCheckAt(timestamp: Long) {
+        context.vaultDataStore.edit { it[Keys.LAST_UPDATE_CHECK_AT] = timestamp }
     }
 
     suspend fun wipeAll() {
