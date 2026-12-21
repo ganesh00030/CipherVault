@@ -378,11 +378,14 @@ class MainActivity : FragmentActivity() {
                                                 updateState = state.updateState,
                                                 canInstallPackages = state.canInstallUpdates,
                                                 cachedApksSizeBytes = state.cachedUpdateBytes,
+                                                hasGithubToken = state.hasGithubToken,
                                                 onBack = viewModel::navigateToSettings,
                                                 onCheckGitHubReleases = { repo, pre ->
                                                     viewModel.checkGitHubReleases(repo, pre)
                                                 },
                                                 onSaveGithubRepo = viewModel::saveGithubRepoSlug,
+                                                onSaveGithubToken = viewModel::saveGithubToken,
+                                                onClearGithubToken = viewModel::clearGithubToken,
                                                 onIncludePreReleasesChange = viewModel::setIncludePreReleases,
                                                 onAutoCheckUpdatesChange = viewModel::setAutoCheckUpdates,
                                                 onDownloadUpdate = viewModel::downloadUpdateApk,

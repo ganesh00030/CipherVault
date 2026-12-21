@@ -58,5 +58,8 @@ class ExampleRobolectricTest {
     assertEquals(0, AppUpdaterService.compareSemanticVersions("v1.0.0", "1.0"))
     assertTrue(AppUpdaterService.compareSemanticVersions("v1.0-beta.1", "1.0") < 0)
     assertTrue(AppUpdaterService.compareSemanticVersions("v0.9", "1.0") < 0)
+
+    assertTrue(AppUpdaterService.isGitHubApiUrl("https://api.github.com/repos/ganesh00030/CipherVault/releases/latest"))
+    assertTrue(!AppUpdaterService.isGitHubApiUrl("https://objects.githubusercontent.com/some-asset"))
   }
 }

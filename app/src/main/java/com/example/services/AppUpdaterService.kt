@@ -7,6 +7,9 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
 import androidx.core.content.FileProvider
 import com.example.BuildConfig
 import kotlinx.coroutines.Dispatchers
@@ -21,8 +24,13 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.net.InetAddress
+import java.security.KeyStore
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
 
 sealed interface AppUpdateState {
     data object Idle : AppUpdateState
@@ -57,7 +65,8 @@ sealed interface AppUpdateState {
  * Handles in-app updates by querying GitHub Releases API directly,
  * downloading APK assets in-app with live progress & cancellation,
  * verifying package identity and version before launching Android's installer.
- * Also supports manual local APK installation (SAF) and custom HTTPS URLs.
+ * Supports public repos, private repos (via Keystore-encrypted PAT),
+ * manual local APK installation (SAF), and custom HTTPS URLs.
  */
 class AppUpdaterService(private val context: Context) {
 
@@ -68,6 +77,12 @@ class AppUpdaterService(private val context: Context) {
         .followSslRedirects(false)
         .build()
 
+    private val noRedirectClient: OkHttpClient = client.newBuilder()
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .build()
+
+    private val tokenPrefs = context.getSharedPreferences(TOKEN_PREFS_NAME, Context.MODE_PRIVATE)
     private val activeDownloadCall = AtomicReference<Call?>(null)
 
     private val updatesDir: File
@@ -77,6 +92,78 @@ class AppUpdaterService(private val context: Context) {
 
     fun currentVersionName(): String = BuildConfig.VERSION_NAME
     fun currentVersionCode(): Long = BuildConfig.VERSION_CODE.toLong()
+
+    fun hasGithubToken(): Boolean =
+        tokenPrefs.contains(KEY_ENC_TOKEN) && tokenPrefs.contains(KEY_ENC_IV)
+
+    fun saveGithubToken(rawToken: String): Boolean {
+        val trimmed = rawToken.trim()
+        if (trimmed.isEmpty()) {
+            clearGithubToken()
+            return true
+        }
+        return runCatching {
+            val secretKey = getOrCreateTokenKey()
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE, secretKey)
+            val encrypted = cipher.doFinal(trimmed.toByteArray(Charsets.UTF_8))
+            tokenPrefs.edit()
+                .putString(KEY_ENC_TOKEN, Base64.encodeToString(encrypted, Base64.NO_WRAP))
+                .putString(KEY_ENC_IV, Base64.encodeToString(cipher.iv, Base64.NO_WRAP))
+                .apply()
+            true
+        }.getOrDefault(false)
+    }
+
+    fun clearGithubToken() {
+        tokenPrefs.edit().clear().apply()
+        runCatching {
+            val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+            if (ks.containsAlias(TOKEN_KEY_ALIAS)) {
+                ks.deleteEntry(TOKEN_KEY_ALIAS)
+            }
+        }
+    }
+
+    private fun readGithubToken(): String? {
+        return runCatching {
+            val encB64 = tokenPrefs.getString(KEY_ENC_TOKEN, null) ?: return null
+            val ivB64 = tokenPrefs.getString(KEY_ENC_IV, null) ?: return null
+            val secretKey = getExistingTokenKey() ?: return null
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(
+                Cipher.DECRYPT_MODE,
+                secretKey,
+                GCMParameterSpec(128, Base64.decode(ivB64, Base64.NO_WRAP)),
+            )
+            String(cipher.doFinal(Base64.decode(encB64, Base64.NO_WRAP)), Charsets.UTF_8)
+                .trim()
+                .takeIf { it.isNotEmpty() }
+        }.getOrNull()
+    }
+
+    private fun getOrCreateTokenKey(): SecretKey {
+        getExistingTokenKey()?.let { return it }
+        val keyGenerator = KeyGenerator.getInstance(
+            KeyProperties.KEY_ALGORITHM_AES,
+            "AndroidKeyStore",
+        )
+        val spec = KeyGenParameterSpec.Builder(
+            TOKEN_KEY_ALIAS,
+            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
+        )
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256)
+            .build()
+        keyGenerator.init(spec)
+        return keyGenerator.generateKey()
+    }
+
+    private fun getExistingTokenKey(): SecretKey? {
+        val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        return ks.getKey(TOKEN_KEY_ALIAS, null) as? SecretKey
+    }
 
     fun cancelActiveDownload() {
         activeDownloadCall.getAndSet(null)?.cancel()
@@ -88,6 +175,18 @@ class AppUpdaterService(private val context: Context) {
         }.getOrDefault(0L)
     }
 
+    private fun newGitHubApiRequest(url: String, token: String?, accept: String = "application/vnd.github+json"): Request {
+        val builder = Request.Builder()
+            .url(url)
+            .header("Accept", accept)
+            .header("X-GitHub-Api-Version", GITHUB_API_VERSION)
+            .header("User-Agent", "CipherVault/${BuildConfig.VERSION_NAME} (Android)")
+        if (!token.isNullOrBlank() && isGitHubApiUrl(url)) {
+            builder.header("Authorization", "Bearer $token")
+        }
+        return builder.build()
+    }
+
     suspend fun checkGitHubReleases(
         rawRepoInput: String,
         includePreReleases: Boolean,
@@ -97,6 +196,7 @@ class AppUpdaterService(private val context: Context) {
                 "Enter a valid GitHub repository (owner/repo, e.g. ganesh00030/CipherVault).",
             )
 
+        val token = readGithubToken()
         val apiUrl = if (includePreReleases) {
             "https://api.github.com/repos/$owner/$repo/releases?per_page=10"
         } else {
@@ -104,13 +204,7 @@ class AppUpdaterService(private val context: Context) {
         }
 
         runCatching {
-            val request = Request.Builder()
-                .url(apiUrl)
-                .header("Accept", "application/vnd.github+json")
-                .header("X-GitHub-Api-Version", GITHUB_API_VERSION)
-                .header("User-Agent", "CipherVault/${BuildConfig.VERSION_NAME} (Android)")
-                .build()
-
+            val request = newGitHubApiRequest(apiUrl, token)
             client.newCall(request).execute().use { response ->
                 val finalUrl = response.request.url.toString()
                 if (validateHttpsUrl(finalUrl) == null) {
@@ -118,12 +212,26 @@ class AppUpdaterService(private val context: Context) {
                 }
 
                 when (response.code) {
+                    401 -> return@withContext AppUpdateState.Error(
+                        "Saved GitHub token was rejected (HTTP 401). Update or clear your Personal Access Token below.",
+                    )
                     404 -> return@withContext AppUpdateState.Error(
-                        "No published release found for $owner/$repo yet.",
+                        diagnoseGitHub404(
+                            owner = owner,
+                            repo = repo,
+                            checkedLatestOnly = !includePreReleases,
+                            token = token,
+                        ),
                     )
-                    403, 429 -> return@withContext AppUpdateState.Error(
-                        "GitHub API rate limit reached. Please wait a few minutes and try again.",
-                    )
+                    403, 429 -> {
+                        val remaining = response.header("X-RateLimit-Remaining")
+                        val msg = if (remaining == "0") {
+                            "GitHub API rate limit reached. Add a GitHub token below or wait a few minutes and retry."
+                        } else {
+                            "GitHub access denied (HTTP ${response.code}). Ensure your token has Contents read permission."
+                        }
+                        return@withContext AppUpdateState.Error(msg)
+                    }
                 }
 
                 if (!response.isSuccessful) {
@@ -139,19 +247,61 @@ class AppUpdaterService(private val context: Context) {
 
                 val releaseJson = if (includePreReleases) {
                     pickLatestNonDraftRelease(JSONArray(bodyText))
-                        ?: return@withContext AppUpdateState.Error("No published releases found for $owner/$repo.")
+                        ?: return@withContext AppUpdateState.Error(
+                            "No published releases found for $owner/$repo yet (only drafts or none).",
+                        )
                 } else {
                     val single = JSONObject(bodyText)
                     if (single.optBoolean("draft", false)) {
-                        return@withContext AppUpdateState.Error("Latest release is still a draft.")
+                        return@withContext AppUpdateState.Error("Latest release is still a draft on GitHub.")
                     }
                     single
                 }
 
-                parseGitHubRelease(releaseJson, owner, repo)
+                parseGitHubRelease(releaseJson, owner, repo, hasToken = !token.isNullOrBlank())
             }
         }.getOrElse { err ->
             AppUpdateState.Error("Unable to reach GitHub: ${err.message ?: "Network error"}")
+        }
+    }
+
+    private fun diagnoseGitHub404(
+        owner: String,
+        repo: String,
+        checkedLatestOnly: Boolean,
+        token: String?,
+    ): String {
+        if (checkedLatestOnly) {
+            runCatching {
+                val listReq = newGitHubApiRequest(
+                    "https://api.github.com/repos/$owner/$repo/releases?per_page=5",
+                    token,
+                )
+                client.newCall(listReq).execute().use { res ->
+                    if (res.isSuccessful) {
+                        val arr = JSONArray(res.body?.string().orEmpty().ifBlank { "[]" })
+                        val preRelease = pickLatestNonDraftRelease(arr)
+                        if (preRelease != null && preRelease.optBoolean("prerelease", false)) {
+                            val tag = preRelease.optString("tag_name", "pre-release").ifBlank { "pre-release" }
+                            return "Only pre-release $tag is published on $owner/$repo. Enable 'Include Pre-releases' below to check it."
+                        }
+                        return "Repository $owner/$repo has no published GitHub Releases yet (only drafts, git tags, or Actions artifacts)."
+                    }
+                }
+            }
+        }
+
+        val repoExists = runCatching {
+            val repoReq = newGitHubApiRequest("https://api.github.com/repos/$owner/$repo", token)
+            client.newCall(repoReq).execute().use { it.isSuccessful }
+        }.getOrDefault(false)
+
+        return if (repoExists) {
+            "Repository $owner/$repo has no published GitHub Releases yet. Publish a release (not just a push/artifact) to enable updates."
+        } else if (token.isNullOrBlank()) {
+            "No published release found for $owner/$repo. If this repository is private, add a read-only GitHub token below or make the repo public."
+        } else {
+            "Repository $owner/$repo was not found with your GitHub token. Check the owner/repo name and token Contents read access."
         }
     }
 
@@ -167,6 +317,7 @@ class AppUpdaterService(private val context: Context) {
         releaseJson: JSONObject,
         owner: String,
         repo: String,
+        hasToken: Boolean,
     ): AppUpdateState {
         val tagName = releaseJson.optString("tag_name", "").trim()
         val displayTitle = releaseJson.optString("name", "").trim()
@@ -192,7 +343,11 @@ class AppUpdaterService(private val context: Context) {
                 "Release $tagName found on $owner/$repo, but no .apk file is attached.",
             )
 
-        val downloadUrl = apkAsset.downloadUrl
+        val downloadUrl = if (hasToken && apkAsset.apiAssetUrl.isNotBlank()) {
+            apkAsset.apiAssetUrl
+        } else {
+            apkAsset.browserDownloadUrl
+        }
         if (validateHttpsUrl(downloadUrl) == null) {
             return AppUpdateState.Error("Release asset download URL is not a valid public https:// URL.")
         }
@@ -226,10 +381,16 @@ class AppUpdaterService(private val context: Context) {
         for (i in 0 until assets.length()) {
             val obj = assets.optJSONObject(i) ?: continue
             val name = obj.optString("name", "").trim()
-            val url = obj.optString("browser_download_url", "").trim()
+            val browserUrl = obj.optString("browser_download_url", "").trim()
+            val apiUrl = obj.optString("url", "").trim()
             val size = obj.optLong("size", -1L)
-            if (name.lowercase().endsWith(".apk") && url.isNotBlank()) {
-                candidates += ApkAssetInfo(name = name, downloadUrl = url, sizeBytes = size)
+            if (name.lowercase().endsWith(".apk") && (browserUrl.isNotBlank() || apiUrl.isNotBlank())) {
+                candidates += ApkAssetInfo(
+                    name = name,
+                    browserDownloadUrl = browserUrl,
+                    apiAssetUrl = apiUrl,
+                    sizeBytes = size,
+                )
             }
         }
         if (candidates.isEmpty()) return null
@@ -319,8 +480,45 @@ class AppUpdaterService(private val context: Context) {
         val validatedUrl = validateHttpsUrl(rawApkUrl)
             ?: return@withContext AppUpdateState.Error("APK URL must use a valid public https:// address.")
 
+        val token = readGithubToken()
+        val isGitHubAssetApi = isGitHubApiUrl(validatedUrl) && !token.isNullOrBlank()
+
+        var downloadTargetUrl = validatedUrl
+        if (isGitHubAssetApi) {
+            val apiRequest = newGitHubApiRequest(
+                url = validatedUrl,
+                token = token,
+                accept = "application/octet-stream",
+            )
+            val hopCall = noRedirectClient.newCall(apiRequest)
+            activeDownloadCall.set(hopCall)
+            try {
+                hopCall.execute().use { hopResponse ->
+                    if (hopResponse.isRedirect) {
+                        val location = hopResponse.header("Location").orEmpty()
+                        val safeRedirect = validateHttpsUrl(location)
+                            ?: return@withContext AppUpdateState.Error("Blocked unsafe GitHub asset redirect URL.")
+                        downloadTargetUrl = safeRedirect
+                    } else if (hopResponse.isSuccessful) {
+                        val body = hopResponse.body ?: return@withContext AppUpdateState.Error("Empty APK download.")
+                        return@withContext saveAndVerifyStream(body.byteStream(), body.contentLength(), onProgress)
+                    } else {
+                        return@withContext AppUpdateState.Error("GitHub asset download failed (HTTP ${hopResponse.code}).")
+                    }
+                }
+            } catch (err: IOException) {
+                if (hopCall.isCanceled()) {
+                    clearCachedApks()
+                    return@withContext AppUpdateState.Idle
+                }
+                return@withContext AppUpdateState.Error("APK download failed: ${err.message ?: "Network error"}")
+            } finally {
+                activeDownloadCall.compareAndSet(hopCall, null)
+            }
+        }
+
         val request = Request.Builder()
-            .url(validatedUrl)
+            .url(downloadTargetUrl)
             .header("User-Agent", "CipherVault/${BuildConfig.VERSION_NAME} (Android)")
             .build()
 
@@ -536,7 +734,8 @@ class AppUpdaterService(private val context: Context) {
 
     private data class ApkAssetInfo(
         val name: String,
-        val downloadUrl: String,
+        val browserDownloadUrl: String,
+        val apiAssetUrl: String,
         val sizeBytes: Long,
     )
 
@@ -551,10 +750,19 @@ class AppUpdaterService(private val context: Context) {
         private const val STAGED_APK_NAME = "ciphervault-update.apk"
         private const val APK_MIME_TYPE = "application/vnd.android.package-archive"
         private const val GITHUB_API_VERSION = "2022-11-28"
+        private const val TOKEN_PREFS_NAME = "ciphervault_updater_secure"
+        private const val TOKEN_KEY_ALIAS = "ciphervault_github_pat_v1"
+        private const val KEY_ENC_TOKEN = "enc_pat"
+        private const val KEY_ENC_IV = "enc_pat_iv"
         private const val MAX_APK_BYTES = 150L * 1024L * 1024L
         private const val MAX_MANIFEST_BYTES = 64 * 1024
         private const val MAX_GITHUB_RESPONSE_BYTES = 512 * 1024
         private val REPO_SEGMENT_REGEX = Regex("^[A-Za-z0-9._-]{1,100}$")
+
+        fun isGitHubApiUrl(rawUrl: String): Boolean {
+            val host = rawUrl.toHttpUrlOrNull()?.host?.lowercase() ?: return false
+            return host == "api.github.com"
+        }
 
         fun parseGitHubRepo(raw: String): Pair<String, String>? {
             val cleaned = raw.trim()

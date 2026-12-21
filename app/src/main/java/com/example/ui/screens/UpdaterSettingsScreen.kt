@@ -74,6 +74,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.BuildConfig
@@ -104,9 +105,12 @@ fun UpdaterSettingsScreen(
     updateState: AppUpdateState,
     canInstallPackages: Boolean,
     cachedApksSizeBytes: Long,
+    hasGithubToken: Boolean,
     onBack: () -> Unit,
     onCheckGitHubReleases: (String, Boolean) -> Unit,
     onSaveGithubRepo: (String) -> Unit,
+    onSaveGithubToken: (String) -> Unit,
+    onClearGithubToken: () -> Unit,
     onIncludePreReleasesChange: (Boolean) -> Unit,
     onAutoCheckUpdatesChange: (Boolean) -> Unit,
     onDownloadUpdate: (String) -> Unit,
@@ -120,8 +124,18 @@ fun UpdaterSettingsScreen(
     BackHandler { onBack() }
 
     var repoInput by remember { mutableStateOf(prefs.githubRepoSlug) }
+    var tokenInput by remember { mutableStateOf("") }
+    var showTokenSection by remember { mutableStateOf(false) }
     var customUrlInput by remember { mutableStateOf(prefs.updateSourceUrl) }
     var showCustomUrlCard by remember { mutableStateOf(prefs.updateSourceUrl.isNotBlank()) }
+
+    LaunchedEffect(updateState) {
+        if (updateState is AppUpdateState.Error &&
+            updateState.message.contains("token", ignoreCase = true)
+        ) {
+            showTokenSection = true
+        }
+    }
 
     LaunchedEffect(prefs.githubRepoSlug) {
         if (repoInput.isBlank()) repoInput = prefs.githubRepoSlug
@@ -610,6 +624,109 @@ fun UpdaterSettingsScreen(
                     onCheckedChange = onAutoCheckUpdatesChange,
                     testTag = "auto_check_updates_toggle",
                 )
+
+                HorizontalDivider(color = HairlineDivider)
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { showTokenSection = !showTokenSection }
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Private Repo Token (Optional)",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = TextPrimary,
+                        )
+                        Text(
+                            text = if (hasGithubToken) {
+                                "Encrypted token saved on device"
+                            } else {
+                                "Required only if your GitHub repo is private"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (hasGithubToken) VaultEmerald else TextMuted,
+                        )
+                    }
+                    Icon(
+                        imageVector = if (showTokenSection) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                        contentDescription = if (showTokenSection) "Collapse token settings" else "Expand token settings",
+                        tint = TextSecondary,
+                    )
+                }
+
+                AnimatedVisibility(visible = showTokenSection) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text(
+                            text = "Use a read-only GitHub Personal Access Token (Contents: Read-only). Encrypted on-device with Android Keystore.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextMuted,
+                        )
+                        OutlinedTextField(
+                            value = tokenInput,
+                            onValueChange = { tokenInput = it },
+                            singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            label = {
+                                Text(
+                                    if (hasGithubToken) "Replace Saved Token" else "GitHub Access Token",
+                                )
+                            },
+                            placeholder = { Text("github_pat_...") },
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = CyberViolet,
+                                unfocusedBorderColor = ElectricCyanBorder,
+                                focusedTextColor = TextPrimary,
+                                unfocusedTextColor = TextPrimary,
+                                focusedLabelColor = CyberViolet,
+                                unfocusedLabelColor = TextMuted,
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("github_token_input"),
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    onSaveGithubToken(tokenInput)
+                                    tokenInput = ""
+                                },
+                                enabled = !isBusy && tokenInput.isNotBlank(),
+                                border = BorderStroke(1.dp, CyberViolet.copy(alpha = 0.65f)),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("save_github_token_button"),
+                            ) {
+                                Text("Save Token", color = CyberViolet)
+                            }
+                            if (hasGithubToken) {
+                                TextButton(
+                                    onClick = {
+                                        tokenInput = ""
+                                        onClearGithubToken()
+                                    },
+                                    enabled = !isBusy,
+                                    modifier = Modifier
+                                        .height(48.dp)
+                                        .testTag("clear_github_token_button"),
+                                ) {
+                                    Text("Clear", color = VaultCrimson)
+                                }
+                            }
+                        }
+                    }
+                }
             }
 
             // 4. Installer Readiness & Local APK Fallback

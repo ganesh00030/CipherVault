@@ -8,7 +8,12 @@ on:
         type: boolean
         default: true
       release_tag:
-        description: 'Optional version tag (e.g. v1.1). Leave blank to use versionName from app/build.gradle.kts'
+        description: 'Optional version tag (e.g. v1.14). Leave blank to use versionName from app/build.gradle.kts'
+        type: string
+        required: false
+        default: ''
+      version_code:
+        description: 'Optional numeric build code (leave blank to auto-calculate from version tag)'
         type: string
         required: false
         default: ''
@@ -52,24 +57,43 @@ jobs:
         id: version
         env:
           INPUT_TAG: ${{ inputs.release_tag }}
+          INPUT_CODE: ${{ inputs.version_code }}
         run: |
-          VERSION_NAME=$(grep -oE 'versionName[[:space:]]*=[[:space:]]*"[^"]+"' app/build.gradle.kts | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
-          VERSION_CODE=$(grep -oE 'versionCode[[:space:]]*=[[:space:]]*[0-9]+' app/build.gradle.kts | head -n1 | grep -oE '[0-9]+')
+          GRADLE_VERSION_NAME=$(grep -oE 'versionName[[:space:]]*=.*' app/build.gradle.kts | head -n1 | grep -oE '"[^"]+"' | tail -n1 | tr -d '"')
+          GRADLE_VERSION_CODE=$(grep -oE 'versionCode[[:space:]]*=.*' app/build.gradle.kts | head -n1 | grep -oE '[0-9]+' | tail -n1)
           if [ -n "$INPUT_TAG" ]; then
             TAG="$INPUT_TAG"
-          elif [ -n "$VERSION_NAME" ]; then
-            TAG="v${VERSION_NAME}"
+          elif [ -n "$GRADLE_VERSION_NAME" ]; then
+            TAG="v${GRADLE_VERSION_NAME}"
           else
-            TAG="v1.0"
+            TAG="v1.13"
           fi
           case "$TAG" in
             v*|V*) ;;
             *) TAG="v${TAG}" ;;
           esac
+          VERSION_NAME="${TAG#v}"
+          VERSION_NAME="${VERSION_NAME#V}"
+          if [ -n "$INPUT_CODE" ]; then
+            VERSION_CODE="$INPUT_CODE"
+          elif [ -n "$INPUT_TAG" ]; then
+            CORE="${VERSION_NAME%%-*}"
+            CORE="${CORE%%+*}"
+            IFS='.' read -r MAJOR MINOR PATCH _ <<< "$CORE"
+            MAJOR=$(printf '%s' "${MAJOR:-0}" | tr -cd '0-9')
+            MINOR=$(printf '%s' "${MINOR:-0}" | tr -cd '0-9')
+            PATCH=$(printf '%s' "${PATCH:-0}" | tr -cd '0-9')
+            VERSION_CODE=$(( 10#${MAJOR:-0} * 100000 + 10#${MINOR:-0} * 100 + 10#${PATCH:-0} ))
+            if [ "$VERSION_CODE" -le 0 ]; then
+              VERSION_CODE="${GRADLE_VERSION_CODE:-101300}"
+            fi
+          else
+            VERSION_CODE="${GRADLE_VERSION_CODE:-101300}"
+          fi
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
-          echo "version_name=${VERSION_NAME:-1.0}" >> "$GITHUB_OUTPUT"
-          echo "version_code=${VERSION_CODE:-1}" >> "$GITHUB_OUTPUT"
-          echo "Resolved release tag: ${TAG} (build ${VERSION_CODE:-1})"
+          echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
+          echo "Resolved release tag: ${TAG} -> versionName=${VERSION_NAME}, versionCode=${VERSION_CODE}"
 
       - name: Restore release keystore from secret
         env:
@@ -109,6 +133,8 @@ jobs:
         env:
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          APP_VERSION_NAME: ${{ steps.version.outputs.version_name }}
+          APP_VERSION_CODE: ${{ steps.version.outputs.version_code }}
         run: ./gradlew :app:assembleRelease
 
       - name: Prepare versioned release APK
@@ -144,6 +170,7 @@ jobs:
           body: ${{ inputs.release_notes }}
           generate_release_notes: ${{ inputs.release_notes == '' }}
           prerelease: ${{ inputs.prerelease == true }}
+          overwrite_files: true
           files: ${{ steps.apk.outputs.path }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

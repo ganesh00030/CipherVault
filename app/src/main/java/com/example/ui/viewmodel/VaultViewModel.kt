@@ -87,6 +87,7 @@ data class VaultUiState(
     val updateState: AppUpdateState = AppUpdateState.Idle,
     val canInstallUpdates: Boolean = false,
     val cachedUpdateBytes: Long = 0L,
+    val hasGithubToken: Boolean = false,
 )
 
 data class EditorDraftSnapshot(
@@ -148,6 +149,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     private val _appUpdateState = MutableStateFlow<AppUpdateState>(AppUpdateState.Idle)
     private val _canInstallUpdates = MutableStateFlow(appUpdaterService.canInstallPackages())
     private val _cachedUpdateBytes = MutableStateFlow(appUpdaterService.cachedApksSizeBytes())
+    private val _hasGithubToken = MutableStateFlow(appUpdaterService.hasGithubToken())
 
     private val _toastEvents = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val toastEvents: SharedFlow<String> = _toastEvents.asSharedFlow()
@@ -351,18 +353,26 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         initialValue = VaultUiState(),
     )
 
-    val uiState: StateFlow<VaultUiState> = combine(
-        baseUiState,
-        lanServer.state,
+    private val updaterBundle = combine(
         _appUpdateState,
         _canInstallUpdates,
         _cachedUpdateBytes,
-    ) { base, lan, update, canInstall, cachedBytes ->
+        _hasGithubToken,
+    ) { update, canInstall, cachedBytes, hasToken ->
+        UpdaterBundle(update, canInstall, cachedBytes, hasToken)
+    }
+
+    val uiState: StateFlow<VaultUiState> = combine(
+        baseUiState,
+        lanServer.state,
+        updaterBundle,
+    ) { base, lan, updater ->
         base.copy(
             lanServer = lan,
-            updateState = update,
-            canInstallUpdates = canInstall,
-            cachedUpdateBytes = cachedBytes,
+            updateState = updater.updateState,
+            canInstallUpdates = updater.canInstallUpdates,
+            cachedUpdateBytes = updater.cachedUpdateBytes,
+            hasGithubToken = updater.hasGithubToken,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -1375,6 +1385,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     private fun refreshUpdaterStatus() {
         _canInstallUpdates.value = appUpdaterService.canInstallPackages()
         _cachedUpdateBytes.value = appUpdaterService.cachedApksSizeBytes()
+        _hasGithubToken.value = appUpdaterService.hasGithubToken()
     }
 
     private fun maybeAutoCheckUpdatesOnUnlock() {
@@ -1440,6 +1451,23 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             storage.setGithubRepoSlug(normalizedSlug)
             emitToast("Saved GitHub repo: $normalizedSlug")
         }
+    }
+
+    fun saveGithubToken(rawToken: String) {
+        val trimmed = rawToken.trim()
+        if (trimmed.isEmpty()) {
+            emitToast("Paste a GitHub Personal Access Token first")
+            return
+        }
+        val saved = appUpdaterService.saveGithubToken(trimmed)
+        refreshUpdaterStatus()
+        emitToast(if (saved) "GitHub token encrypted and saved" else "Unable to save GitHub token")
+    }
+
+    fun clearGithubToken() {
+        appUpdaterService.clearGithubToken()
+        refreshUpdaterStatus()
+        emitToast("Cleared saved GitHub token")
     }
 
     fun setIncludePreReleases(enabled: Boolean) {
@@ -1657,8 +1685,10 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             lanServer.stop()
             ReminderScheduler.clearAll(getApplication())
             biometricService.clearWrappedSessionKey()
+            appUpdaterService.clearGithubToken()
             storage.wipeLocalVault()
             _hasWrappedKey.value = false
+            _hasGithubToken.value = false
             _isUnlocked.value = false
             _currentScreen.value = VaultScreen.Dashboard
             _activeEditorNote.value = null
@@ -1768,4 +1798,11 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             trashedAt = note.trashedAt,
         )
     }
+
+    private data class UpdaterBundle(
+        val updateState: AppUpdateState,
+        val canInstallUpdates: Boolean,
+        val cachedUpdateBytes: Long,
+        val hasGithubToken: Boolean,
+    )
 }

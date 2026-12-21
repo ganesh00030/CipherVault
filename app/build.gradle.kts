@@ -16,8 +16,8 @@ android {
     applicationId = "com.ciphervault.app"
     minSdk = 24
     targetSdk = 37
-    versionCode = 1
-    versionName = "1.0"
+    versionCode = System.getenv("APP_VERSION_CODE")?.toIntOrNull() ?: 101300
+    versionName = System.getenv("APP_VERSION_NAME")?.trim()?.ifEmpty { null } ?: "1.13"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
