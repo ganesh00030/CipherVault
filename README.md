@@ -1,4 +1,4 @@
-# CipherVault — Zero-Knowledge Encrypted Notes & Vault (Android)
+# CipherVault — Encrypted Notes & Vault (Android)
 
 CipherVault is a futuristic, dark-mode Encrypted Notes & Vault Android application built with **Kotlin**, **Jetpack Compose**, **Room**, and **javax.crypto (AES-256-GCM + PBKDF2-SHA256)**.
 
