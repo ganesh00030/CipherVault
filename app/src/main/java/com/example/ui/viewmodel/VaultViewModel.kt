@@ -33,7 +33,9 @@ import com.example.services.CryptoService
 import com.example.services.LanServerState
 import com.example.services.LanWebServer
 import com.example.services.ReminderScheduler
+import com.example.services.SearchExecutionResult
 import com.example.services.StorageService
+import com.example.services.VaultSearchEngine
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -43,6 +45,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -88,6 +91,8 @@ data class VaultUiState(
     val canInstallUpdates: Boolean = false,
     val cachedUpdateBytes: Long = 0L,
     val hasGithubToken: Boolean = false,
+    val searchAllFolders: Boolean = false,
+    val searchResult: SearchExecutionResult = SearchExecutionResult.EMPTY,
 )
 
 data class EditorDraftSnapshot(
@@ -113,6 +118,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     val cloudBackupService = CloudBackupService(application, storage, crypto)
     val biometricService = BiometricService(application)
     val appUpdaterService = AppUpdaterService(application)
+    private val searchEngine = VaultSearchEngine(crypto)
     val lanServer = LanWebServer(
         context = application,
         storage = storage,
@@ -131,6 +137,8 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     private val _currentScreen = MutableStateFlow<VaultScreen>(VaultScreen.Dashboard)
     private val _selectedCategoryId = MutableStateFlow<String?>(null)
     private val _searchQuery = MutableStateFlow("")
+    private val _searchAllFolders = MutableStateFlow(false)
+    private val _searchResult = MutableStateFlow(SearchExecutionResult.EMPTY)
     private val _sortOption = MutableStateFlow(SortOption.NEWEST)
     private val _selectedNoteIds = MutableStateFlow<Set<String>>(emptySet())
     private val _decoyNotes = MutableStateFlow<List<DecryptedNote>>(emptyList())
@@ -161,6 +169,8 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     private var noteAutoLockJob: Job? = null
     private var backgroundTimestamp: Long = 0L
     private var activeLockedNotePausedAt: Long = 0L
+    private var awaitingExternalPicker: Boolean = false
+    private var externalPickerStartedAt: Long = 0L
     private var lastAutoSyncedUid: String? = null
     private var hasAutoCheckedUpdatesThisSession = false
     private var activeDraftSnapshot: EditorDraftSnapshot? = null
@@ -170,8 +180,9 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         _searchQuery,
         _sortOption,
         _isUnlocked,
-    ) { catId, query, sort, unlocked ->
-        FilterParams(catId, query, sort, unlocked)
+        _searchResult,
+    ) { catId, query, sort, unlocked, searchRes ->
+        FilterParams(catId, query, sort, unlocked, searchRes)
     }
 
     private val dialogBundle = combine(
@@ -254,54 +265,72 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         val trashedCount = summaries.count { it.trashedAt > 0L }
         val catLookup = categories.associateBy { it.id }
 
-        val queryTokens = filters.query.trim().lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
+        val trimmedQuery = filters.query.trim()
+        val hasFreshEngineResult = trimmedQuery.isNotEmpty() &&
+            !filters.searchResult.isSearching &&
+            filters.searchResult.query == trimmedQuery
+
         val filtered = summaries.filter { note ->
-            val catOk = when (filters.categoryId) {
-                null -> !note.isArchived && note.trashedAt == 0L
-                FilterKeys.FAVORITES -> !note.isArchived && note.trashedAt == 0L && note.isPinned
-                FilterKeys.REMINDERS -> note.trashedAt == 0L && note.reminder != null && note.reminder.enabled
-                FilterKeys.ATTACHMENTS -> note.trashedAt == 0L && note.imageCount > 0
-                FilterKeys.ARCHIVE -> note.trashedAt == 0L && note.isArchived
-                FilterKeys.TRASH -> note.trashedAt > 0L
-                else -> !note.isArchived && note.trashedAt == 0L && note.categoryId == filters.categoryId
-            }
-            val searchOk = if (queryTokens.isEmpty()) {
-                true
+            if (hasFreshEngineResult) {
+                note.id in filters.searchResult.matches
             } else {
-                val catName = catLookup[note.categoryId]?.name.orEmpty().lowercase()
-                queryTokens.all { tok ->
-                    when (tok) {
-                        "has:image", "has:images" -> note.imageCount > 0 && note.lockMode == NoteLockMode.NONE
-                        "has:reminder" -> note.reminder != null && note.reminder.enabled
-                        "is:locked" -> note.lockMode != NoteLockMode.NONE
-                        "is:checklist" -> note.checklistTotal > 0 && note.lockMode == NoteLockMode.NONE
-                        "is:starred" -> note.isPinned
-                        "is:archived" -> note.isArchived
-                        "is:trash" -> note.trashedAt > 0L
-                        else -> note.title.lowercase().contains(tok) ||
-                            (note.lockMode == NoteLockMode.NONE && note.preview.lowercase().contains(tok)) ||
-                            catName.contains(tok)
+                val catOk = if (filters.searchResult.searchAllFolders && trimmedQuery.isNotEmpty()) {
+                    true
+                } else {
+                    when (filters.categoryId) {
+                        null -> !note.isArchived && note.trashedAt == 0L
+                        FilterKeys.FAVORITES -> !note.isArchived && note.trashedAt == 0L && note.isPinned
+                        FilterKeys.REMINDERS -> note.trashedAt == 0L && note.reminder != null && note.reminder.enabled
+                        FilterKeys.ATTACHMENTS -> note.trashedAt == 0L && note.imageCount > 0
+                        FilterKeys.ARCHIVE -> note.trashedAt == 0L && note.isArchived
+                        FilterKeys.TRASH -> note.trashedAt > 0L
+                        else -> !note.isArchived && note.trashedAt == 0L && note.categoryId == filters.categoryId
                     }
                 }
+                val queryTokens = trimmedQuery.lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
+                val searchOk = if (queryTokens.isEmpty()) {
+                    true
+                } else {
+                    val catName = catLookup[note.categoryId]?.name.orEmpty().lowercase()
+                    queryTokens.all { tok ->
+                        when (tok) {
+                            "has:image", "has:images" -> note.imageCount > 0 && note.lockMode == NoteLockMode.NONE
+                            "has:reminder" -> note.reminder != null && note.reminder.enabled
+                            "is:locked" -> note.lockMode != NoteLockMode.NONE
+                            "is:checklist" -> note.checklistTotal > 0 && note.lockMode == NoteLockMode.NONE
+                            "is:starred" -> note.isPinned
+                            "is:archived" -> note.isArchived
+                            "is:trash" -> note.trashedAt > 0L
+                            else -> note.title.lowercase().contains(tok) ||
+                                (note.lockMode == NoteLockMode.NONE && note.preview.lowercase().contains(tok)) ||
+                                catName.contains(tok)
+                        }
+                    }
+                }
+                catOk && searchOk
             }
-            catOk && searchOk
         }.let { list ->
-            when (filters.sortOption) {
-                SortOption.NEWEST -> list.sortedWith(
+            when {
+                hasFreshEngineResult && filters.sortOption == SortOption.NEWEST -> list.sortedWith(
+                    compareByDescending<NoteSummary> { filters.searchResult.matches[it.id]?.score ?: 0 }
+                        .thenByDescending { it.isPinned }
+                        .thenByDescending { it.updatedAt },
+                )
+                filters.sortOption == SortOption.NEWEST -> list.sortedWith(
                     compareByDescending<NoteSummary> { it.isPinned }.thenByDescending { it.updatedAt },
                 )
-                SortOption.OLDEST -> list.sortedWith(
+                filters.sortOption == SortOption.OLDEST -> list.sortedWith(
                     compareByDescending<NoteSummary> { it.isPinned }.thenBy { it.updatedAt },
                 )
-                SortOption.ALPHABETICAL -> list.sortedWith(
+                filters.sortOption == SortOption.ALPHABETICAL -> list.sortedWith(
                     compareByDescending<NoteSummary> { it.isPinned }.thenBy { it.title.lowercase() },
                 )
-                SortOption.CATEGORY -> list.sortedWith(
+                filters.sortOption == SortOption.CATEGORY -> list.sortedWith(
                     compareByDescending<NoteSummary> { it.isPinned }
                         .thenBy { catLookup[it.categoryId]?.name.orEmpty().lowercase() }
                         .thenByDescending { it.updatedAt },
                 )
-                SortOption.LOCKED_FIRST -> list.sortedWith(
+                else -> list.sortedWith(
                     compareByDescending<NoteSummary> { it.lockMode != NoteLockMode.NONE }
                         .thenByDescending { it.isPinned }
                         .thenByDescending { it.updatedAt },
@@ -346,6 +375,8 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             googleUserId = if (extras.isDecoyMode) null else googleAuth.uid,
             googleAccountEmail = if (extras.isDecoyMode) "" else googleAuth.email,
             notePinError = pinError,
+            searchAllFolders = filters.searchResult.searchAllFolders,
+            searchResult = filters.searchResult,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -382,6 +413,70 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         refreshSyncBaselineStatus()
+        observeRealTimeSearch()
+    }
+
+    private fun observeRealTimeSearch() {
+        val queryInputs = combine(
+            _searchQuery,
+            _searchAllFolders,
+            _selectedCategoryId,
+            _isUnlocked,
+            _isDecoyMode,
+        ) { query, allFolders, catId, unlocked, decoy ->
+            SearchQueryInputs(query, allFolders, catId, unlocked, decoy)
+        }
+        val dataInputs = combine(
+            storage.encryptedNotesFlow,
+            _decoyNotes,
+            storage.categoriesFlow,
+        ) { entities, decoyNotes, categories ->
+            Triple(entities, decoyNotes, categories)
+        }
+        viewModelScope.launch {
+            combine(queryInputs, dataInputs) { q, d -> q to d }
+                .collectLatest { (q, d) ->
+                    val (entities, decoyNotes, categories) = d
+                    if (!q.unlocked || q.query.isBlank()) {
+                        _searchResult.value = SearchExecutionResult.EMPTY.copy(
+                            searchAllFolders = q.allFolders,
+                        )
+                        return@collectLatest
+                    }
+                    _searchResult.value = _searchResult.value.copy(
+                        query = q.query.trim(),
+                        searchAllFolders = q.allFolders,
+                        isSearching = true,
+                    )
+                    delay(40L)
+                    val activeCategories = if (q.isDecoyMode) buildDecoyCategories() else categories
+                    val catNames = activeCategories.associate { it.id to it.name }
+                    val result = if (q.isDecoyMode) {
+                        val summariesById = decoyNotes.associate { it.id to buildDecoySummary(it) }
+                        searchEngine.searchDecoyNotes(
+                            query = q.query,
+                            decoyNotes = decoyNotes,
+                            summariesById = summariesById,
+                            categoryNamesById = catNames,
+                            selectedCategoryId = q.selectedCategoryId,
+                            searchAllFolders = q.allFolders,
+                        )
+                    } else if (crypto.isUnlocked()) {
+                        val summariesById = entities.associate { it.id to storage.buildSummary(it) }
+                        searchEngine.searchEncryptedNotes(
+                            query = q.query,
+                            entities = entities,
+                            summariesById = summariesById,
+                            categoryNamesById = catNames,
+                            selectedCategoryId = q.selectedCategoryId,
+                            searchAllFolders = q.allFolders,
+                        )
+                    } else {
+                        SearchExecutionResult.EMPTY.copy(searchAllFolders = q.allFolders)
+                    }
+                    _searchResult.value = result
+                }
+        }
     }
 
     private fun refreshSyncBaselineStatus() {
@@ -413,6 +508,33 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         noteAutoLockJob?.cancel()
         noteAutoLockJob = null
         activeLockedNotePausedAt = 0L
+        awaitingExternalPicker = false
+        externalPickerStartedAt = 0L
+    }
+
+    /**
+     * Grants a bounded, one-shot grace window when launching an in-flow system picker
+     * (such as the Android Photo Picker or runtime permission dialog) so both ON_PAUSE
+     * and ON_STOP do not prematurely close an open locked note or immediately lock the vault.
+     */
+    fun beginExternalPickerSession() {
+        awaitingExternalPicker = true
+        externalPickerStartedAt = System.currentTimeMillis()
+    }
+
+    fun endExternalPickerSession() {
+        awaitingExternalPicker = false
+        externalPickerStartedAt = 0L
+        if (_isUnlocked.value && isActiveEditorNoteLocked()) {
+            activeLockedNotePausedAt = 0L
+            scheduleNoteAutoLock()
+        }
+    }
+
+    private fun isExternalPickerSessionActive(now: Long = System.currentTimeMillis()): Boolean {
+        return awaitingExternalPicker &&
+            externalPickerStartedAt > 0L &&
+            (now - externalPickerStartedAt) < EXTERNAL_PICKER_GRACE_MS
     }
 
     private fun closeAndRelockActiveNote(reason: String) {
@@ -474,38 +596,55 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         if (uiState.value.prefs.privacyBlurEnabled) {
             _isPrivacyObscured.value = true
         }
+        val now = System.currentTimeMillis()
         if (backgroundTimestamp == 0L) {
-            backgroundTimestamp = System.currentTimeMillis()
+            backgroundTimestamp = now
         }
+        val pickerActive = isExternalPickerSessionActive(now)
         if (_isUnlocked.value && isActiveEditorNoteLocked()) {
             val noteTimeout = uiState.value.prefs.noteLockTimeout
-            if (noteTimeout.lockOnAppClose) {
+            if (noteTimeout.lockOnAppClose && !pickerActive) {
                 closeAndRelockActiveNote("Locked note closed when app moved to background")
             } else if (activeLockedNotePausedAt == 0L) {
-                activeLockedNotePausedAt = System.currentTimeMillis()
+                activeLockedNotePausedAt = now
             }
         }
-        if (_isUnlocked.value && uiState.value.prefs.autoLockOption == AutoLockOption.IMMEDIATE) {
+        if (_isUnlocked.value && uiState.value.prefs.autoLockOption == AutoLockOption.IMMEDIATE && !pickerActive) {
             lockVault("Locked immediately on background")
         }
     }
 
     fun onAppResumed() {
         _isPrivacyObscured.value = false
-        val bgElapsed = if (backgroundTimestamp > 0L) System.currentTimeMillis() - backgroundTimestamp else 0L
+        val now = System.currentTimeMillis()
+        val bgElapsed = if (backgroundTimestamp > 0L) now - backgroundTimestamp else 0L
         backgroundTimestamp = 0L
+
+        val hadPickerSession = awaitingExternalPicker
+        val pickerElapsed = if (externalPickerStartedAt > 0L) now - externalPickerStartedAt else 0L
+        val pickerExpired = hadPickerSession && pickerElapsed >= EXTERNAL_PICKER_GRACE_MS
+        awaitingExternalPicker = false
+        externalPickerStartedAt = 0L
+
         val timeout = uiState.value.prefs.autoLockOption.timeoutMs
         if (_isUnlocked.value && timeout > 0L && bgElapsed >= timeout) {
             lockVault("Session expired while in background")
+        } else if (_isUnlocked.value && pickerExpired && uiState.value.prefs.autoLockOption == AutoLockOption.IMMEDIATE) {
+            lockVault("Locked immediately on background")
         } else if (_isUnlocked.value) {
-            if (isActiveEditorNoteLocked() && activeLockedNotePausedAt > 0L) {
-                val noteElapsed = System.currentTimeMillis() - activeLockedNotePausedAt
-                val noteTimeoutMs = uiState.value.prefs.noteLockTimeout.timeoutMs
-                if (noteTimeoutMs > 0L && noteElapsed >= noteTimeoutMs) {
-                    closeAndRelockActiveNote("Locked note expired after 5 min")
-                } else {
-                    activeLockedNotePausedAt = 0L
-                    scheduleNoteAutoLock()
+            if (isActiveEditorNoteLocked()) {
+                val noteTimeout = uiState.value.prefs.noteLockTimeout
+                if (pickerExpired && noteTimeout.lockOnAppClose) {
+                    closeAndRelockActiveNote("Locked note closed when app moved to background")
+                } else if (activeLockedNotePausedAt > 0L) {
+                    val noteElapsed = now - activeLockedNotePausedAt
+                    val noteTimeoutMs = noteTimeout.timeoutMs
+                    if (noteTimeoutMs > 0L && noteElapsed >= noteTimeoutMs) {
+                        closeAndRelockActiveNote("Locked note expired after 5 min")
+                    } else {
+                        activeLockedNotePausedAt = 0L
+                        scheduleNoteAutoLock()
+                    }
                 }
             }
             registerUserInteraction()
@@ -598,6 +737,10 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun enterDecoyMode() {
+        searchEngine.purge()
+        _searchQuery.value = ""
+        _searchAllFolders.value = false
+        _searchResult.value = SearchExecutionResult.EMPTY
         _decoyNotes.value = buildInitialDecoyNotes()
         _isDecoyMode.value = true
         _isUnlocked.value = true
@@ -650,8 +793,12 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         autoLockJob?.cancel()
         cancelNoteAutoLock()
         lanServer.pauseForLock()
+        searchEngine.purge()
         storage.lockVault()
         // Keep Google Sign-In active so automated encrypted backup resumes seamlessly on unlock
+        _searchQuery.value = ""
+        _searchAllFolders.value = false
+        _searchResult.value = SearchExecutionResult.EMPTY
         _isDecoyMode.value = false
         _decoyNotes.value = emptyList()
         _selectedNoteIds.value = emptySet()
@@ -672,6 +819,16 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setSearchQuery(query: String) {
         _searchQuery.value = query
+        registerUserInteraction()
+    }
+
+    fun toggleSearchAllFolders() {
+        _searchAllFolders.value = !_searchAllFolders.value
+        registerUserInteraction()
+    }
+
+    fun setSearchAllFolders(enabled: Boolean) {
+        _searchAllFolders.value = enabled
         registerUserInteraction()
     }
 
@@ -1686,7 +1843,11 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             ReminderScheduler.clearAll(getApplication())
             biometricService.clearWrappedSessionKey()
             appUpdaterService.clearGithubToken()
+            searchEngine.purge()
             storage.wipeLocalVault()
+            _searchQuery.value = ""
+            _searchAllFolders.value = false
+            _searchResult.value = SearchExecutionResult.EMPTY
             _hasWrappedKey.value = false
             _hasGithubToken.value = false
             _isUnlocked.value = false
@@ -1707,6 +1868,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         super.onCleared()
         cancelNoteAutoLock()
         lanServer.pauseForLock()
+        searchEngine.purge()
         crypto.lockAndPurge()
     }
 
@@ -1715,6 +1877,15 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         val query: String,
         val sortOption: SortOption,
         val unlocked: Boolean,
+        val searchResult: SearchExecutionResult,
+    )
+
+    private data class SearchQueryInputs(
+        val query: String,
+        val allFolders: Boolean,
+        val selectedCategoryId: String?,
+        val unlocked: Boolean,
+        val isDecoyMode: Boolean,
     )
 
     private data class DialogParams(
@@ -1805,4 +1976,8 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         val cachedUpdateBytes: Long,
         val hasGithubToken: Boolean,
     )
+
+    companion object {
+        internal const val EXTERNAL_PICKER_GRACE_MS = 2 * 60_000L
+    }
 }

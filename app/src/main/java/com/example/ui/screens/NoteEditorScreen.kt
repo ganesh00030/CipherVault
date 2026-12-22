@@ -178,6 +178,8 @@ fun NoteEditorScreen(
             reminder: NoteReminderConfig?,
         ) -> String?
     )? = null,
+    onBeforeExternalPicker: () -> Unit = {},
+    onAfterExternalPicker: () -> Unit = {},
     onMessage: (String) -> Unit = {},
 ) {
     val context = LocalContext.current
@@ -263,6 +265,7 @@ fun NoteEditorScreen(
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia(),
     ) { uri ->
+        onAfterExternalPicker()
         if (uri != null) {
             if (images.size >= NoteEnvelopeCodec.MAX_ATTACHMENTS_PER_NOTE) {
                 onMessage("Maximum ${NoteEnvelopeCodec.MAX_ATTACHMENTS_PER_NOTE} images per note")
@@ -287,6 +290,7 @@ fun NoteEditorScreen(
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
     ) { granted ->
+        onAfterExternalPicker()
         if (!granted) {
             onMessage("Enable notifications in Settings to receive recurring reminders")
         }
@@ -299,7 +303,12 @@ fun NoteEditorScreen(
                 Manifest.permission.POST_NOTIFICATIONS,
             ) == PackageManager.PERMISSION_GRANTED
             if (!granted) {
-                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                onBeforeExternalPicker()
+                try {
+                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                } catch (_: Throwable) {
+                    onAfterExternalPicker()
+                }
             }
         }
     }
@@ -844,9 +853,15 @@ fun NoteEditorScreen(
                 isLoadingImage = isLoadingImage,
                 accentColor = activeCategoryAccent,
                 onAddImageClick = {
-                    photoPickerLauncher.launch(
-                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
-                    )
+                    onBeforeExternalPicker()
+                    try {
+                        photoPickerLauncher.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                        )
+                    } catch (_: Throwable) {
+                        onAfterExternalPicker()
+                        onMessage("Unable to open photo picker")
+                    }
                 },
                 onRemoveImage = { id ->
                     images = images.filterNot { it.id == id }

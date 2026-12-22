@@ -122,9 +122,12 @@ import com.example.data.model.NoteLockMode
 import com.example.data.model.NoteSummary
 import com.example.data.model.SortOption
 import com.example.data.model.ViewMode
+import com.example.services.SearchMatchInfo
 import com.example.ui.components.AmbientFrostedBackground
 import com.example.ui.components.FormatRelativeTime
+import com.example.ui.components.SearchStatusBar
 import com.example.ui.components.SyncStatusPill
+import com.example.ui.components.buildHighlightedText
 import com.example.ui.components.formatReminderBadge
 import com.example.ui.components.frostedGlassCard
 import com.example.ui.components.glassCard
@@ -176,6 +179,7 @@ fun DashboardScreen(
     onRestoreNote: (String) -> Unit = {},
     onPermanentDeleteNote: (String) -> Unit = {},
     onArchiveNote: (String, Boolean) -> Unit = { _, _ -> },
+    onToggleSearchAllFolders: () -> Unit = {},
 ) {
     val isSelectionMode = state.selectedNoteIds.isNotEmpty()
     var isSearchOpen by remember { mutableStateOf(state.searchQuery.isNotEmpty()) }
@@ -432,6 +436,8 @@ fun DashboardScreen(
                     "is:locked" to CyberViolet,
                     "is:checklist" to VaultEmerald,
                     "is:starred" to VaultAmber,
+                    "is:archived" to CyberViolet,
+                    "is:trash" to VaultCrimson,
                 )
                 LazyRow(
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 2.dp),
@@ -471,6 +477,11 @@ fun DashboardScreen(
                         )
                     }
                 }
+                SearchStatusBar(
+                    result = state.searchResult,
+                    visibleNoteCount = state.filteredNotes.size,
+                    onToggleAllFolders = onToggleSearchAllFolders,
+                )
             } else {
                 Row(
                     modifier = Modifier
@@ -907,11 +918,16 @@ fun DashboardScreen(
                     EmptyVaultState(
                         hasAnyNotes = state.allNotes.isNotEmpty() || state.archivedCount > 0 || state.trashedCount > 0,
                         selectedCategoryId = state.selectedCategoryId,
+                        activeSearchQuery = state.searchQuery,
+                        searchAllFolders = state.searchAllFolders,
+                        onClearSearch = { onSearchChange("") },
+                        onSearchAllFolders = onToggleSearchAllFolders,
                         onCreateNote = onOpenNewNote,
                         onInsertSample = onInsertSampleNote,
                     )
                 } else {
                     Row(modifier = Modifier.fillMaxSize()) {
+                        val activeSearchMatches = if (state.searchQuery.isNotBlank()) state.searchResult.matches else emptyMap()
                         Box(
                             modifier = Modifier
                                 .weight(if (isTwoPane) 0.56f else 1f)
@@ -928,6 +944,7 @@ fun DashboardScreen(
                                             NoteCompactListRow(
                                                 note = note,
                                                 category = catLookup[note.categoryId],
+                                                searchMatch = activeSearchMatches[note.id],
                                                 isSelected = note.id in state.selectedNoteIds || (isTwoPane && highlightedNote?.id == note.id),
                                                 onClick = { handleNoteClick(note) },
                                                 onLongClick = { onToggleSelectNote(note.id) },
@@ -948,6 +965,7 @@ fun DashboardScreen(
                                                 note = note,
                                                 category = catLookup[note.categoryId],
                                                 viewMode = ViewMode.DETAILS,
+                                                searchMatch = activeSearchMatches[note.id],
                                                 isSelected = note.id in state.selectedNoteIds || (isTwoPane && highlightedNote?.id == note.id),
                                                 onClick = { handleNoteClick(note) },
                                                 onLongClick = { onToggleSelectNote(note.id) },
@@ -973,6 +991,7 @@ fun DashboardScreen(
                                                 note = note,
                                                 category = catLookup[note.categoryId],
                                                 compact = true,
+                                                searchMatch = activeSearchMatches[note.id],
                                                 isSelected = note.id in state.selectedNoteIds || (isTwoPane && highlightedNote?.id == note.id),
                                                 onClick = { handleNoteClick(note) },
                                                 onLongClick = { onToggleSelectNote(note.id) },
@@ -996,6 +1015,7 @@ fun DashboardScreen(
                                                 note = note,
                                                 category = catLookup[note.categoryId],
                                                 compact = false,
+                                                searchMatch = activeSearchMatches[note.id],
                                                 isSelected = note.id in state.selectedNoteIds || (isTwoPane && highlightedNote?.id == note.id),
                                                 onClick = { handleNoteClick(note) },
                                                 onLongClick = { onToggleSelectNote(note.id) },
@@ -1158,6 +1178,7 @@ private fun CategoryFilterPill(
 private fun NoteCompactListRow(
     note: NoteSummary,
     category: CategoryItem?,
+    searchMatch: SearchMatchInfo? = null,
     isSelected: Boolean = false,
     onClick: () -> Unit,
     onLongClick: () -> Unit = {},
@@ -1165,6 +1186,7 @@ private fun NoteCompactListRow(
 ) {
     val isLocked = note.lockMode != NoteLockMode.NONE
     val catColor = Color(category?.colorHex ?: 0xFF06B6D4L)
+    val matchTerms = searchMatch?.terms.orEmpty()
 
     Row(
         modifier = Modifier
@@ -1206,7 +1228,7 @@ private fun NoteCompactListRow(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Text(
-                    text = note.title,
+                    text = buildHighlightedText(note.title, matchTerms),
                     style = MaterialTheme.typography.titleSmall,
                     color = TextPrimary,
                     maxLines = 1,
@@ -1221,6 +1243,15 @@ private fun NoteCompactListRow(
                         modifier = Modifier.size(13.dp),
                     )
                 }
+            }
+            if (!isLocked && !searchMatch?.snippet.isNullOrBlank()) {
+                Text(
+                    text = buildHighlightedText(searchMatch.snippet.orEmpty(), matchTerms),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -1308,6 +1339,7 @@ private fun NoteSmallGridBoxCard(
     note: NoteSummary,
     category: CategoryItem?,
     compact: Boolean = false,
+    searchMatch: SearchMatchInfo? = null,
     isSelected: Boolean = false,
     onClick: () -> Unit,
     onLongClick: () -> Unit = {},
@@ -1317,6 +1349,7 @@ private fun NoteSmallGridBoxCard(
     val catColor = Color(category?.colorHex ?: 0xFF06B6D4L)
     val topBarTextColor = if (catColor.luminance() > 0.36f) ObsidianVoid else Color.White
     val cornerRadius = if (compact) 12 else 14
+    val matchTerms = searchMatch?.terms.orEmpty()
 
     Box(
         modifier = Modifier
@@ -1391,7 +1424,7 @@ private fun NoteSmallGridBoxCard(
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(if (compact) 2.dp else 3.dp)) {
                     Text(
-                        text = note.title,
+                        text = buildHighlightedText(note.title, matchTerms),
                         style = MaterialTheme.typography.titleSmall.copy(
                             fontSize = if (compact) 11.sp else 12.5.sp,
                             lineHeight = if (compact) 13.5.sp else 16.sp,
@@ -1422,17 +1455,20 @@ private fun NoteSmallGridBoxCard(
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
-                    } else if (note.preview.isNotBlank()) {
-                        Text(
-                            text = note.preview,
-                            style = MaterialTheme.typography.bodySmall.copy(
-                                fontSize = if (compact) 9.5.sp else 10.5.sp,
-                                lineHeight = if (compact) 12.sp else 13.5.sp,
-                            ),
-                            color = TextSecondary,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                    } else {
+                        val displaySnippet = searchMatch?.snippet?.takeIf { it.isNotBlank() } ?: note.preview
+                        if (displaySnippet.isNotBlank()) {
+                            Text(
+                                text = buildHighlightedText(displaySnippet, matchTerms),
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    fontSize = if (compact) 9.5.sp else 10.5.sp,
+                                    lineHeight = if (compact) 12.sp else 13.5.sp,
+                                ),
+                                color = TextSecondary,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
 
@@ -1523,6 +1559,7 @@ private fun NoteVaultCard(
     note: NoteSummary,
     category: CategoryItem?,
     viewMode: ViewMode,
+    searchMatch: SearchMatchInfo? = null,
     isSelected: Boolean = false,
     onClick: () -> Unit,
     onLongClick: () -> Unit = {},
@@ -1532,6 +1569,7 @@ private fun NoteVaultCard(
 ) {
     val isLocked = note.lockMode != NoteLockMode.NONE
     val catColor = Color(category?.colorHex ?: 0xFF06B6D4L)
+    val matchTerms = searchMatch?.terms.orEmpty()
     val isLarge = viewMode == ViewMode.LARGE_GRID
     val isDetails = viewMode == ViewMode.DETAILS
     val cornerRad = if (isLarge) 22 else 18
@@ -1633,14 +1671,14 @@ private fun NoteVaultCard(
 
         // Title
         Text(
-            text = note.title,
+            text = buildHighlightedText(note.title, matchTerms),
             style = if (isLarge) MaterialTheme.typography.titleLarge else MaterialTheme.typography.titleMedium,
             color = TextPrimary,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
 
-        // Masked hash placeholder or preview
+        // Masked hash placeholder or preview (uses full-body match snippet when searching)
         if (isLocked) {
             Column(
                 modifier = Modifier
@@ -1677,8 +1715,10 @@ private fun NoteVaultCard(
                 )
             }
         } else {
+            val previewText = searchMatch?.snippet?.takeIf { it.isNotBlank() }
+                ?: note.preview.ifEmpty { "Empty encrypted note" }
             Text(
-                text = note.preview.ifEmpty { "Empty encrypted note" },
+                text = buildHighlightedText(previewText, matchTerms),
                 style = if (isLarge) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodySmall,
                 color = TextSecondary,
                 maxLines = maxPreviewLines,
@@ -1983,14 +2023,20 @@ private fun TabletNoteInspectorPane(
 private fun EmptyVaultState(
     hasAnyNotes: Boolean,
     selectedCategoryId: String?,
+    activeSearchQuery: String = "",
+    searchAllFolders: Boolean = false,
+    onClearSearch: () -> Unit = {},
+    onSearchAllFolders: () -> Unit = {},
     onCreateNote: () -> Unit,
     onInsertSample: () -> Unit,
 ) {
+    val isSearching = activeSearchQuery.isNotBlank()
     val isFavorites = selectedCategoryId == FilterKeys.FAVORITES
-    val iconColor = when (selectedCategoryId) {
-        FilterKeys.FAVORITES, FilterKeys.REMINDERS -> VaultAmber
-        FilterKeys.ARCHIVE -> CyberViolet
-        FilterKeys.TRASH -> VaultCrimson
+    val iconColor = when {
+        isSearching -> ElectricCyan
+        selectedCategoryId == FilterKeys.FAVORITES || selectedCategoryId == FilterKeys.REMINDERS -> VaultAmber
+        selectedCategoryId == FilterKeys.ARCHIVE -> CyberViolet
+        selectedCategoryId == FilterKeys.TRASH -> VaultCrimson
         else -> ElectricCyan
     }
     Column(
@@ -2009,12 +2055,13 @@ private fun EmptyVaultState(
             contentAlignment = Alignment.Center,
         ) {
             Icon(
-                imageVector = when (selectedCategoryId) {
-                    FilterKeys.FAVORITES -> Icons.Rounded.Star
-                    FilterKeys.REMINDERS -> Icons.Rounded.NotificationsActive
-                    FilterKeys.ATTACHMENTS -> Icons.Rounded.Image
-                    FilterKeys.ARCHIVE -> Icons.Rounded.Archive
-                    FilterKeys.TRASH -> Icons.Rounded.DeleteOutline
+                imageVector = when {
+                    isSearching -> Icons.Rounded.Search
+                    selectedCategoryId == FilterKeys.FAVORITES -> Icons.Rounded.Star
+                    selectedCategoryId == FilterKeys.REMINDERS -> Icons.Rounded.NotificationsActive
+                    selectedCategoryId == FilterKeys.ATTACHMENTS -> Icons.Rounded.Image
+                    selectedCategoryId == FilterKeys.ARCHIVE -> Icons.Rounded.Archive
+                    selectedCategoryId == FilterKeys.TRASH -> Icons.Rounded.DeleteOutline
                     else -> Icons.Rounded.Shield
                 },
                 contentDescription = null,
@@ -2025,6 +2072,7 @@ private fun EmptyVaultState(
         Spacer(Modifier.height(16.dp))
         Text(
             text = when {
+                isSearching -> "No Matching Notes"
                 selectedCategoryId == FilterKeys.TRASH -> "Trash Is Empty"
                 selectedCategoryId == FilterKeys.ARCHIVE -> "No Archived Notes"
                 selectedCategoryId == FilterKeys.REMINDERS -> "No Active Reminders"
@@ -2039,6 +2087,8 @@ private fun EmptyVaultState(
         Spacer(Modifier.height(6.dp))
         Text(
             text = when {
+                isSearching && !searchAllFolders -> "No unlocked note matched \"$activeSearchQuery\" in this folder. Locked note bodies are never scanned."
+                isSearching -> "No unlocked note matched \"$activeSearchQuery\" across your vault. Locked note bodies are never scanned."
                 selectedCategoryId == FilterKeys.TRASH -> "Deleted notes stay here for 30 days before automatic erasure."
                 selectedCategoryId == FilterKeys.ARCHIVE -> "Archive finished notes to keep your active vault focused."
                 isFavorites -> "Tap the star icon on any note card or inside the editor to keep your favorites here."
@@ -2049,7 +2099,29 @@ private fun EmptyVaultState(
             color = TextSecondary,
             textAlign = TextAlign.Center,
         )
-        if (!hasAnyNotes && selectedCategoryId == null) {
+        if (isSearching) {
+            Spacer(Modifier.height(18.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (!searchAllFolders && hasAnyNotes) {
+                    Button(
+                        onClick = onSearchAllFolders,
+                        colors = ButtonDefaults.buttonColors(containerColor = ElectricCyan, contentColor = ObsidianVoid),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.testTag("empty_search_all_folders_button"),
+                    ) {
+                        Text("Search All Folders")
+                    }
+                }
+                OutlinedButton(
+                    onClick = onClearSearch,
+                    border = BorderStroke(1.dp, ElectricCyanBorderStrong),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.testTag("empty_clear_search_button"),
+                ) {
+                    Text("Clear Search", color = ElectricCyan)
+                }
+            }
+        } else if (!hasAnyNotes && selectedCategoryId == null) {
             Spacer(Modifier.height(20.dp))
             Button(
                 onClick = onCreateNote,

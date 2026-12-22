@@ -286,6 +286,7 @@ class MainActivity : FragmentActivity() {
                                             DashboardScreen(
                                                 state = state,
                                                 onSearchChange = viewModel::setSearchQuery,
+                                                onToggleSearchAllFolders = viewModel::toggleSearchAllFolders,
                                                 onSelectCategory = viewModel::selectCategory,
                                                 onSortChange = viewModel::setSortOption,
                                                 onViewModeChange = viewModel::setViewMode,
@@ -335,6 +336,8 @@ class MainActivity : FragmentActivity() {
                                                 onRestore = { id -> viewModel.restoreNotes(listOf(id)) },
                                                 onDraftChange = viewModel::updateActiveEditorDraft,
                                                 onAutoSaveDraft = viewModel::saveNoteDraftSilent,
+                                                onBeforeExternalPicker = viewModel::beginExternalPickerSession,
+                                                onAfterExternalPicker = viewModel::endExternalPickerSession,
                                                 onMessage = viewModel::emitToast,
                                             )
                                         }
