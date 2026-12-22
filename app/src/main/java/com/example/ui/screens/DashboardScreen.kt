@@ -41,6 +41,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -110,8 +112,12 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -182,12 +188,56 @@ fun DashboardScreen(
     onToggleSearchAllFolders: () -> Unit = {},
 ) {
     val isSelectionMode = state.selectedNoteIds.isNotEmpty()
+    val focusManager = LocalFocusManager.current
     var isSearchOpen by remember { mutableStateOf(state.searchQuery.isNotEmpty()) }
     val searchFocusRequester = remember { FocusRequester() }
+    var searchFieldValue by remember {
+        mutableStateOf(
+            TextFieldValue(
+                text = state.searchQuery,
+                selection = TextRange(state.searchQuery.length),
+            ),
+        )
+    }
+    val pendingSearchEchoes = remember { ArrayDeque<String>() }
+
+    val dispatchSearchText: (String) -> Unit = { nextText ->
+        if (pendingSearchEchoes.lastOrNull() != nextText) {
+            pendingSearchEchoes.addLast(nextText)
+            while (pendingSearchEchoes.size > 32) {
+                pendingSearchEchoes.removeFirst()
+            }
+        }
+        onSearchChange(nextText)
+    }
+
+    val applyProgrammaticSearch: (String) -> Unit = { nextText ->
+        searchFieldValue = TextFieldValue(
+            text = nextText,
+            selection = TextRange(nextText.length),
+        )
+        dispatchSearchText(nextText)
+    }
+
+    LaunchedEffect(state.searchQuery) {
+        val incoming = state.searchQuery
+        val matchIdx = pendingSearchEchoes.indexOfFirst { it == incoming }
+        if (matchIdx != -1) {
+            repeat(matchIdx + 1) { pendingSearchEchoes.removeFirst() }
+        } else if (incoming != searchFieldValue.text) {
+            searchFieldValue = TextFieldValue(
+                text = incoming,
+                selection = TextRange(incoming.length),
+            )
+        }
+    }
+
     BackHandler(enabled = isSelectionMode) { onClearSelection() }
     BackHandler(enabled = !isSelectionMode && isSearchOpen) {
         isSearchOpen = false
-        if (state.searchQuery.isNotEmpty()) onSearchChange("")
+        if (searchFieldValue.text.isNotEmpty() || state.searchQuery.isNotEmpty()) {
+            applyProgrammaticSearch("")
+        }
     }
     LaunchedEffect(isSearchOpen) {
         if (isSearchOpen) {
@@ -380,7 +430,9 @@ fun DashboardScreen(
                     IconButton(
                         onClick = {
                             isSearchOpen = false
-                            if (state.searchQuery.isNotEmpty()) onSearchChange("")
+                            if (searchFieldValue.text.isNotEmpty() || state.searchQuery.isNotEmpty()) {
+                                applyProgrammaticSearch("")
+                            }
                         },
                         modifier = Modifier.testTag("close_search_button"),
                     ) {
@@ -391,9 +443,19 @@ fun DashboardScreen(
                         )
                     }
                     OutlinedTextField(
-                        value = state.searchQuery,
-                        onValueChange = onSearchChange,
+                        value = searchFieldValue,
+                        onValueChange = { newValue ->
+                            val textChanged = newValue.text != searchFieldValue.text
+                            searchFieldValue = newValue
+                            if (textChanged) {
+                                dispatchSearchText(newValue.text)
+                            }
+                        },
                         singleLine = true,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(
+                            onSearch = { focusManager.clearFocus() },
+                        ),
                         placeholder = {
                             Text(
                                 "Search notes, categories…",
@@ -403,9 +465,9 @@ fun DashboardScreen(
                             )
                         },
                         trailingIcon = {
-                            if (state.searchQuery.isNotEmpty()) {
+                            if (searchFieldValue.text.isNotEmpty()) {
                                 IconButton(
-                                    onClick = { onSearchChange("") },
+                                    onClick = { applyProgrammaticSearch("") },
                                     modifier = Modifier.testTag("clear_search_button"),
                                 ) {
                                     Icon(Icons.Rounded.Close, contentDescription = "Clear search", tint = TextSecondary)
@@ -444,17 +506,17 @@ fun DashboardScreen(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     items(quickTokens) { (tok, accent) ->
-                        val active = state.searchQuery.lowercase().split(Regex("\\s+")).contains(tok)
+                        val active = searchFieldValue.text.lowercase().split(Regex("\\s+")).contains(tok)
                         FilterChip(
                             selected = active,
                             onClick = {
-                                val parts = state.searchQuery.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }.toMutableList()
+                                val parts = searchFieldValue.text.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }.toMutableList()
                                 if (parts.any { it.equals(tok, ignoreCase = true) }) {
                                     parts.removeAll { it.equals(tok, ignoreCase = true) }
                                 } else {
                                     parts.add(tok)
                                 }
-                                onSearchChange(parts.joinToString(" "))
+                                applyProgrammaticSearch(parts.joinToString(" "))
                             },
                             label = {
                                 Text(
@@ -920,7 +982,7 @@ fun DashboardScreen(
                         selectedCategoryId = state.selectedCategoryId,
                         activeSearchQuery = state.searchQuery,
                         searchAllFolders = state.searchAllFolders,
-                        onClearSearch = { onSearchChange("") },
+                        onClearSearch = { applyProgrammaticSearch("") },
                         onSearchAllFolders = onToggleSearchAllFolders,
                         onCreateNote = onOpenNewNote,
                         onInsertSample = onInsertSampleNote,
